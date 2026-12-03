@@ -1,0 +1,1475 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.browser.BrowserDestination
+import com.example.browser.BrowserTab
+import com.example.browser.DownloadPrompt
+import com.example.browser.FileChooserRequest
+import com.example.browser.FindInPageState
+import com.example.browser.OmniboxSuggestion
+import com.example.browser.UrlClassifier
+import com.example.browser.WebPermissionPrompt
+import com.example.browser.WebViewCallbacks
+import com.example.browser.WebViewPool
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.BrowserDatabase
+import com.example.data.local.DownloadEntity
+import com.example.data.local.HistoryEntity
+import com.example.data.local.ShortcutEntity
+import com.example.data.preferences.BrowserPreferences
+import com.example.data.preferences.BrowserSettings
+import com.example.data.preferences.SearchEngine
+import com.example.data.preferences.ThemeMode
+import android.content.Context
+import com.example.browser.DisplayShortcut
+import com.example.data.auth.AuthCancelledException
+import com.example.data.auth.AuthRepository
+import com.example.data.auth.AuthUiState
+import com.example.data.auth.BrowserUser
+import com.example.data.auth.FirebaseAuthRepository
+import com.example.data.remote.AdminSyncPolicy
+import com.example.data.remote.FirestoreDiscoverContentSource
+import com.example.data.remote.FirestoreRemoteConfigRepository
+import com.example.data.remote.FirestoreShortcutRepository
+import com.example.data.remote.FirestoreUserProfileRepository
+import com.example.data.remote.RemoteAppConfig
+import com.example.data.remote.RemoteConfigRepository
+import com.example.data.remote.RemoteShortcutModel
+import com.example.data.remote.RemoteShortcutRepository
+import com.example.data.remote.UserProfileRemote
+import com.example.data.remote.UserProfileRepository
+import com.example.data.repository.BrowserRepository
+import com.example.data.repository.DiscoverCategory
+import com.example.data.repository.DiscoverItem
+import com.example.data.repository.DiscoverRepository
+import com.example.data.repository.DiscoverUiState
+import com.example.data.repository.LocalCuratedDiscoverSource
+import com.example.BuildConfig
+import com.example.firebase.BrowserAnalyticsTracker
+import com.example.firebase.FirebaseAvailability
+import com.example.firebase.FirebaseClientProvider
+import com.example.firebase.FirebaseFunctionsGateway
+import com.example.notifications.FirebaseMessagingGateway
+import com.example.notifications.FirebaseNotificationBackendGateway
+import com.example.notifications.ForegroundNotificationBus
+import com.example.notifications.IncomingNotificationPayload
+import com.example.notifications.NotificationChannelManager
+import com.example.notifications.NotificationPayloadParser
+import com.example.notifications.NotificationPermissionState
+import com.example.notifications.NotificationPreferences
+import com.example.notifications.NotificationRepository
+import com.example.notifications.NotificationTapTarget
+import com.example.smartlink.FirebaseSmartLinkRepository
+import com.example.smartlink.InstallReferrerSource
+import com.example.smartlink.PlayInstallReferrerSource
+import com.example.smartlink.SmartLinkAction
+import com.example.smartlink.SmartLinkCoordinator
+import com.example.smartlink.SmartLinkNotice
+import com.example.smartlink.SmartLinkResolver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(FlowPreview::class)
+class BrowserViewModel(
+    application: Application,
+    private val repository: BrowserRepository,
+    private val discoverRepository: DiscoverRepository,
+    private val firebaseProvider: FirebaseClientProvider,
+    private val authRepository: AuthRepository,
+    private val userProfileRepository: UserProfileRepository,
+    private val remoteShortcutRepository: RemoteShortcutRepository,
+    private val remoteConfigRepository: RemoteConfigRepository,
+    private val analyticsTracker: BrowserAnalyticsTracker,
+    private val notificationRepository: NotificationRepository,
+    smartLinkResolver: SmartLinkResolver,
+    installReferrerSource: InstallReferrerSource
+) : AndroidViewModel(application), WebViewCallbacks {
+
+    val webViewPool = WebViewPool(application.applicationContext)
+
+    private val initialTab = BrowserTab(title = "Start Page", isStartPage = true)
+
+    private val _tabs = MutableStateFlow(listOf(initialTab))
+    val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow(initialTab.id)
+    val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
+
+    val activeTab: StateFlow<BrowserTab> = combine(_tabs, _activeTabId) { tabList, id ->
+        tabList.firstOrNull { it.id == id } ?: tabList.first()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, initialTab)
+
+    private val _destination = MutableStateFlow(BrowserDestination.HOME)
+    val destination: StateFlow<BrowserDestination> = _destination.asStateFlow()
+
+    private val _showTabSwitcher = MutableStateFlow(false)
+    val showTabSwitcher: StateFlow<Boolean> = _showTabSwitcher.asStateFlow()
+
+    private val _showHistorySheet = MutableStateFlow(false)
+    val showHistorySheet: StateFlow<Boolean> = _showHistorySheet.asStateFlow()
+
+    private val _findInPage = MutableStateFlow(FindInPageState())
+    val findInPage: StateFlow<FindInPageState> = _findInPage.asStateFlow()
+
+    private val _pendingDownloadPrompt = MutableStateFlow<DownloadPrompt?>(null)
+    val pendingDownloadPrompt: StateFlow<DownloadPrompt?> = _pendingDownloadPrompt.asStateFlow()
+
+    private val _pendingPermissionPrompt = MutableStateFlow<WebPermissionPrompt?>(null)
+    val pendingPermissionPrompt: StateFlow<WebPermissionPrompt?> = _pendingPermissionPrompt.asStateFlow()
+
+    private val _pendingFileChooser = MutableStateFlow<FileChooserRequest?>(null)
+    val pendingFileChooser: StateFlow<FileChooserRequest?> = _pendingFileChooser.asStateFlow()
+
+    private val _smartLinkNotice = MutableStateFlow<SmartLinkNotice?>(null)
+    val smartLinkNotice: StateFlow<SmartLinkNotice?> = _smartLinkNotice.asStateFlow()
+
+    private val _isResolvingSmartLink = MutableStateFlow(false)
+    val isResolvingSmartLink: StateFlow<Boolean> = _isResolvingSmartLink.asStateFlow()
+
+    val notificationPreferences: StateFlow<NotificationPreferences> =
+        notificationRepository.notificationPreferences
+            .stateIn(viewModelScope, SharingStarted.Eagerly, NotificationPreferences())
+
+    private val _notificationPermissionState = MutableStateFlow(
+        NotificationChannelManager.readPermissionState(application.applicationContext)
+    )
+    val notificationPermissionState: StateFlow<NotificationPermissionState> =
+        _notificationPermissionState.asStateFlow()
+
+    private val _foregroundNotification = MutableStateFlow<IncomingNotificationPayload?>(null)
+    val foregroundNotification: StateFlow<IncomingNotificationPayload?> =
+        _foregroundNotification.asStateFlow()
+
+    private val _omniboxDraft = MutableStateFlow("")
+    private val _omniboxFocused = MutableStateFlow(false)
+
+    private val _selectedDiscoverCategory = MutableStateFlow(DiscoverCategory.ALL)
+    val selectedDiscoverCategory: StateFlow<DiscoverCategory> = _selectedDiscoverCategory.asStateFlow()
+
+    private val _discoverSearchQuery = MutableStateFlow("")
+    val discoverSearchQuery: StateFlow<String> = _discoverSearchQuery.asStateFlow()
+
+    private val _discoverUiState = MutableStateFlow<DiscoverUiState>(DiscoverUiState.Loading)
+    val discoverUiState: StateFlow<DiscoverUiState> = _discoverUiState.asStateFlow()
+
+    private val _isDiscoverRefreshing = MutableStateFlow(false)
+    val isDiscoverRefreshing: StateFlow<Boolean> = _isDiscoverRefreshing.asStateFlow()
+
+    private val _selectedDiscoverDetailItem = MutableStateFlow<DiscoverItem?>(null)
+    val selectedDiscoverDetailItem: StateFlow<DiscoverItem?> = _selectedDiscoverDetailItem.asStateFlow()
+
+    private val _remoteAppConfig = MutableStateFlow(RemoteAppConfig())
+    val remoteAppConfig: StateFlow<RemoteAppConfig> = _remoteAppConfig.asStateFlow()
+
+    private val _dismissedAnnouncement = MutableStateFlow<String?>(null)
+    val activeAnnouncementBanner: StateFlow<String?> = combine(
+        _remoteAppConfig,
+        _dismissedAnnouncement
+    ) { config, dismissed ->
+        AdminSyncPolicy.resolveActiveAnnouncement(config, dismissed)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val discoverItems: StateFlow<List<DiscoverItem>> = combine(
+        _discoverUiState,
+        _selectedDiscoverCategory,
+        _discoverSearchQuery
+    ) { state, category, query ->
+        when (state) {
+            is DiscoverUiState.Success -> discoverRepository.filterItems(
+                items = state.allItems,
+                selectedCategory = category,
+                searchQuery = query
+            )
+            else -> emptyList()
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val discoverPreviewItems: StateFlow<List<DiscoverItem>> = combine(
+        _discoverUiState,
+        _remoteAppConfig
+    ) { state, config ->
+        AdminSyncPolicy.resolveDiscoverPreview(state, config)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val settings: StateFlow<BrowserSettings> = repository.settings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<HistoryEntity>> = repository.recentHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentSites: StateFlow<List<HistoryEntity>> = repository.distinctRecentSites
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloads: StateFlow<List<DownloadEntity>> = repository.downloads
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val shortcuts: StateFlow<List<ShortcutEntity>> = repository.shortcuts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val firebaseAvailability: FirebaseAvailability
+        get() = firebaseProvider.availability
+
+    private val _remoteShortcuts = MutableStateFlow<List<RemoteShortcutModel>>(emptyList())
+
+    val displayShortcuts: StateFlow<List<DisplayShortcut>> = combine(
+        shortcuts,
+        _remoteShortcuts,
+        _remoteAppConfig
+    ) { localList, remoteList, config ->
+        AdminSyncPolicy.resolveDisplayShortcuts(localList, remoteList, config)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _authUiState = MutableStateFlow<AuthUiState>(
+        if (!authRepository.availability.isConfigured) {
+            AuthUiState.FirebaseNotConfigured(authRepository.availability.statusMessage)
+        } else {
+            AuthUiState.SignedOut
+        }
+    )
+    val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
+
+    private val _cachedProfile = MutableStateFlow<UserProfileRemote?>(null)
+
+    val isActiveUrlBookmarked: StateFlow<Boolean> = combine(activeTab, bookmarks) { tab, list ->
+        !tab.isStartPage && tab.url.isNotBlank() && list.any { it.url == tab.url }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val omniboxSuggestions: StateFlow<List<OmniboxSuggestion>> = combine(
+        _omniboxDraft,
+        _omniboxFocused,
+        bookmarks,
+        history
+    ) { query, focused, bmList, histList ->
+        if (!focused || query.isBlank()) {
+            emptyList()
+        } else {
+            val q = query.trim().lowercase()
+            val bmMatches = bmList
+                .filter { it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
+                .take(3)
+                .map { OmniboxSuggestion(it.title, it.url, isBookmark = true) }
+            val seenUrls = bmMatches.map { it.url }.toMutableSet()
+            val histMatches = histList
+                .filter {
+                    (it.title.lowercase().contains(q) || it.url.lowercase().contains(q)) &&
+                        seenUrls.add(it.url)
+                }
+                .take(4)
+                .map { OmniboxSuggestion(it.title, it.url, isBookmark = false) }
+            bmMatches + histMatches
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _snackbarEvents = MutableSharedFlow<String>()
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val smartLinkCoordinator = SmartLinkCoordinator(
+        smartLinkResolver = smartLinkResolver,
+        installReferrerSource = installReferrerSource,
+        stateStore = repository.smartLinkStateStore,
+        configuredSmartLinkDomain = { BuildConfig.SMART_LINK_DOMAIN },
+        firebaseProjectId = { firebaseProvider.availability.projectId }
+    )
+
+    private val lastRecordedHistoryByTab = mutableMapOf<String, String>()
+    private val pendingExternalLaunchUrls = mutableListOf<String>()
+    private val pendingNotificationTapData = mutableListOf<Map<String, String>>()
+    private val consumedNotificationTapKeys = java.util.Collections.synchronizedSet(linkedSetOf<String>())
+    private var sessionRestored = false
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.seedDefaultShortcutsIfEmpty()
+            loadRemoteAppConfigInternal()
+            loadDiscoverFeedInternal(forceRefresh = false)
+            loadRemoteShortcutsInternal()
+            restoreSavedNormalTabs()
+            refreshDownloadStatusesInternal()
+        }
+
+        if (firebaseProvider.availability.isConfigured) {
+            startRemoteSyncObservers()
+        }
+
+        viewModelScope.launch {
+            if (authRepository.availability.isConfigured && authRepository.availability.hasGoogleWebClientId) {
+                authRepository.attemptSilentSignIn(application.applicationContext)
+            }
+        }
+
+        viewModelScope.launch {
+            authRepository.currentUser.collect { user ->
+                syncAuthUserState(user)
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(_tabs, _activeTabId) { tabList, activeId -> tabList to activeId }
+                .drop(1)
+                .debounce(400)
+                .collect { (tabList, activeId) ->
+                    if (sessionRestored) {
+                        repository.saveNormalTabsSnapshot(tabList, activeId)
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            ForegroundNotificationBus.foregroundEvents.collect { payload ->
+                _foregroundNotification.value = payload
+            }
+        }
+
+        refreshNotificationPermissionState()
+    }
+
+    private suspend fun restoreSavedNormalTabs() {
+        val snapshot = repository.loadSavedTabsSnapshot()
+        val savedTabs = snapshot.tabs
+        if (savedTabs.isNotEmpty() && _tabs.value == listOf(initialTab)) {
+            _tabs.value = savedTabs
+            _activeTabId.value = snapshot.activeTabId
+                ?.takeIf { id -> savedTabs.any { it.id == id } }
+                ?: savedTabs.last().id
+        }
+        val queuedUrls = synchronized(pendingExternalLaunchUrls) {
+            val copy = pendingExternalLaunchUrls.toList()
+            pendingExternalLaunchUrls.clear()
+            copy
+        }
+        val queuedNotifs = synchronized(pendingNotificationTapData) {
+            val copy = pendingNotificationTapData.toList()
+            pendingNotificationTapData.clear()
+            copy
+        }
+        sessionRestored = true
+        queuedUrls.forEach { externalUrl ->
+            openIncomingUrl(externalUrl)
+        }
+        queuedNotifs.forEach { notifData ->
+            handleNotificationTap(notifData)
+        }
+        checkDeferredSmartLinkIfFirstLaunch(
+            skipNavigationDueToDirectIntent = queuedUrls.isNotEmpty() || queuedNotifs.isNotEmpty()
+        )
+    }
+
+    fun selectDestination(dest: BrowserDestination) {
+        _destination.value = dest
+        _showTabSwitcher.value = false
+        _showHistorySheet.value = false
+        if (dest != BrowserDestination.DISCOVER) {
+            _selectedDiscoverDetailItem.value = null
+        }
+        if (dest == BrowserDestination.DOWNLOADS) {
+            refreshDownloadStatuses()
+        }
+        analyticsTracker.logScreenView(dest.name, activeTab.value.isIncognito)
+    }
+
+    fun selectDiscoverCategory(category: DiscoverCategory) {
+        _selectedDiscoverCategory.value = category
+        analyticsTracker.logDiscoverCategorySelected(category.id, activeTab.value.isIncognito)
+    }
+
+    fun updateDiscoverSearchQuery(query: String) {
+        _discoverSearchQuery.value = query
+    }
+
+    fun clearDiscoverFilters() {
+        _selectedDiscoverCategory.value = DiscoverCategory.ALL
+        _discoverSearchQuery.value = ""
+    }
+
+    fun dismissAnnouncementBanner() {
+        _dismissedAnnouncement.value = _remoteAppConfig.value.announcementBanner?.trim()
+    }
+
+    fun refreshDiscover() {
+        val hasExistingSuccess = _discoverUiState.value is DiscoverUiState.Success
+        if (!hasExistingSuccess) {
+            _discoverUiState.value = DiscoverUiState.Loading
+        }
+        _isDiscoverRefreshing.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                loadRemoteAppConfigInternal()
+                loadDiscoverFeedInternal(forceRefresh = true)
+                loadRemoteShortcutsInternal()
+            } finally {
+                _isDiscoverRefreshing.value = false
+            }
+        }
+    }
+
+    private fun startRemoteSyncObservers() {
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastSeenRevision: Long? = null
+            var lastDiscoverEnabled: Boolean? = null
+            remoteConfigRepository.observePublicConfig().collect { newConfig ->
+                _remoteAppConfig.value = newConfig
+                val revisionChanged = lastSeenRevision != null &&
+                    newConfig.contentRevision != lastSeenRevision
+                val reEnabled = lastDiscoverEnabled == false && newConfig.discoverEnabled
+                lastSeenRevision = newConfig.contentRevision
+                lastDiscoverEnabled = newConfig.discoverEnabled
+                if (revisionChanged || reEnabled) {
+                    discoverRepository.invalidateRemoteCache()
+                    loadDiscoverFeedInternal(forceRefresh = true)
+                }
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            remoteShortcutRepository.observeActiveShortcuts().collect { activeShortcuts ->
+                _remoteShortcuts.value = activeShortcuts
+            }
+        }
+    }
+
+    fun openDiscoverDetail(item: DiscoverItem?) {
+        _selectedDiscoverDetailItem.value = item
+    }
+
+    fun openDiscoverDestination(item: DiscoverItem, inNewTab: Boolean = false) {
+        _selectedDiscoverDetailItem.value = null
+        analyticsTracker.logDiscoverItemOpened(item.id, item.category.id, activeTab.value.isIncognito)
+        if (inNewTab) {
+            createNewTab(
+                incognito = false,
+                initialUrl = item.destinationUrl,
+                titleHint = item.title
+            )
+        } else {
+            loadUrlInActiveTab(item.destinationUrl, item.title)
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        if (!authRepository.availability.isConfigured) {
+            _authUiState.value = AuthUiState.FirebaseNotConfigured(authRepository.availability.statusMessage)
+            emitSnackbar("Add google-services.json first to enable Google Sign-In")
+            return
+        }
+        if (!authRepository.availability.hasGoogleWebClientId) {
+            val msg = "Enable Google Sign-In in Firebase Console and re-download google-services.json."
+            _authUiState.value = AuthUiState.Error(msg)
+            emitSnackbar(msg)
+            return
+        }
+        _authUiState.value = AuthUiState.Loading
+        viewModelScope.launch {
+            val result = authRepository.signInWithGoogle(activityContext)
+            result.fold(
+                onSuccess = { user ->
+                    syncAuthUserState(user)
+                    emitSnackbar("Signed in as ${user.displayName ?: user.email ?: "Atlas User"}")
+                },
+                onFailure = { error ->
+                    if (error is AuthCancelledException) {
+                        _authUiState.value = AuthUiState.SignedOut
+                    } else {
+                        val message = error.localizedMessage ?: "Google Sign-In failed"
+                        _authUiState.value = AuthUiState.Error(message)
+                        emitSnackbar(message)
+                    }
+                }
+            )
+        }
+    }
+
+    fun signOut(context: Context) {
+        viewModelScope.launch {
+            authRepository.signOut(context).fold(
+                onSuccess = {
+                    _cachedProfile.value = null
+                    _authUiState.value = if (authRepository.availability.isConfigured) {
+                        AuthUiState.SignedOut
+                    } else {
+                        AuthUiState.FirebaseNotConfigured(authRepository.availability.statusMessage)
+                    }
+                    emitSnackbar("Signed out")
+                },
+                onFailure = { error ->
+                    emitSnackbar(error.localizedMessage ?: "Failed to sign out")
+                }
+            )
+        }
+    }
+
+    private suspend fun syncAuthUserState(user: BrowserUser?) {
+        if (!authRepository.availability.isConfigured) {
+            _authUiState.value = AuthUiState.FirebaseNotConfigured(authRepository.availability.statusMessage)
+            return
+        }
+        if (user == null) {
+            _cachedProfile.value = null
+            _authUiState.value = AuthUiState.SignedOut
+            return
+        }
+        _authUiState.value = AuthUiState.SignedIn(user, _cachedProfile.value)
+        val currentSettings = settings.value
+        val profileResult = userProfileRepository.ensureProfileExists(
+            user = user,
+            preferredTheme = currentSettings.themeMode.name,
+            preferredSearchEngine = currentSettings.searchEngine.name
+        )
+        profileResult.onSuccess { profile ->
+            _cachedProfile.value = profile
+            if (authRepository.currentUser.value?.uid == user.uid) {
+                _authUiState.value = AuthUiState.SignedIn(user, profile)
+            }
+        }
+    }
+
+    private suspend fun loadRemoteAppConfigInternal() {
+        if (!firebaseProvider.availability.isConfigured) return
+        remoteConfigRepository.fetchPublicConfig()
+            .onSuccess { config -> _remoteAppConfig.value = config }
+    }
+
+    private suspend fun loadRemoteShortcutsInternal() {
+        if (!firebaseProvider.availability.isConfigured) return
+        remoteShortcutRepository.fetchActiveShortcuts()
+            .onSuccess { list -> _remoteShortcuts.value = list }
+    }
+
+    private suspend fun loadDiscoverFeedInternal(forceRefresh: Boolean = false) {
+        val result = discoverRepository.loadDiscoverFeed(
+            forceRefresh = forceRefresh,
+            respectEmptyRemoteCatalog = _remoteAppConfig.value.contentRevision > 0L
+        )
+        result.fold(
+            onSuccess = { feed ->
+                val currentCategoryStillExists = feed.categories.any {
+                    it.id == _selectedDiscoverCategory.value.id
+                }
+                if (!currentCategoryStillExists) {
+                    _selectedDiscoverCategory.value = DiscoverCategory.ALL
+                }
+                val openDetail = _selectedDiscoverDetailItem.value
+                if (openDetail != null && feed.items.none { it.id == openDetail.id }) {
+                    _selectedDiscoverDetailItem.value = null
+                    emitSnackbar("Selected post is no longer available")
+                }
+                _discoverUiState.value = DiscoverUiState.Success(
+                    categories = feed.categories,
+                    allItems = feed.items,
+                    sourceLabel = feed.sourceLabel,
+                    isUsingFallback = feed.isUsingFallback,
+                    statusNotice = feed.statusNotice
+                )
+            },
+            onFailure = { error ->
+                _discoverUiState.value = DiscoverUiState.Error(
+                    message = error.message ?: "Unable to load Discover content right now."
+                )
+            }
+        )
+    }
+
+    fun setTabSwitcherVisible(visible: Boolean) {
+        _showTabSwitcher.value = visible
+    }
+
+    fun setHistorySheetVisible(visible: Boolean) {
+        _showHistorySheet.value = visible
+    }
+
+    fun updateOmniboxFocus(focused: Boolean, draft: String) {
+        _omniboxFocused.value = focused
+        _omniboxDraft.value = draft
+    }
+
+    fun updateOmniboxDraft(draft: String) {
+        _omniboxDraft.value = draft
+    }
+
+    fun submitOmniboxInput(rawInput: String) {
+        val currentSettings = settings.value
+        val resolved = UrlClassifier.resolveInput(
+            rawInput = rawInput,
+            searchEngine = currentSettings.searchEngine,
+            httpsOnly = currentSettings.httpsOnly
+        )
+        loadUrlInActiveTab(resolved)
+    }
+
+    fun openIncomingUrl(url: String) {
+        if (url.isBlank()) return
+        if (!sessionRestored) {
+            synchronized(pendingExternalLaunchUrls) {
+                pendingExternalLaunchUrls.add(url)
+            }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isResolvingSmartLink.value = smartLinkCoordinator.parseSmartLink(url) != null
+            try {
+                val action = smartLinkCoordinator.handleIncomingUrl(url)
+                applySmartLinkAction(action)
+            } finally {
+                _isResolvingSmartLink.value = false
+            }
+        }
+    }
+
+    fun retrySmartLink(linkId: String) {
+        _smartLinkNotice.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            _isResolvingSmartLink.value = true
+            try {
+                val action = smartLinkCoordinator.retrySmartLink(linkId)
+                applySmartLinkAction(action)
+            } finally {
+                _isResolvingSmartLink.value = false
+            }
+        }
+    }
+
+    fun dismissSmartLinkNotice() {
+        _smartLinkNotice.value = null
+    }
+
+    fun dismissForegroundNotification() {
+        _foregroundNotification.value = null
+    }
+
+    fun openForegroundNotification(payload: IncomingNotificationPayload) {
+        _foregroundNotification.value = null
+        val dataMap = buildMap {
+            put(NotificationPayloadParser.EXTRA_NOTIFICATION_ID, payload.notificationId)
+            payload.campaignId?.let { put(NotificationPayloadParser.EXTRA_CAMPAIGN_ID, it) }
+            put(NotificationPayloadParser.EXTRA_NOTIFICATION_TYPE, payload.type.wireValue)
+            put(NotificationPayloadParser.EXTRA_TARGET_TOPIC, payload.topic.topicName)
+            put(NotificationPayloadParser.EXTRA_TITLE, payload.title)
+            payload.destinationUrl?.let { put(NotificationPayloadParser.EXTRA_DESTINATION_URL, it) }
+            payload.smartLinkId?.let { put(NotificationPayloadParser.EXTRA_SMART_LINK_ID, it) }
+            put(NotificationPayloadParser.EXTRA_ACTIVE, payload.active.toString())
+        }
+        handleNotificationTap(dataMap)
+    }
+
+    fun handleNotificationTap(data: Map<String, String>) {
+        if (data.isEmpty()) return
+        if (!sessionRestored) {
+            synchronized(pendingNotificationTapData) {
+                pendingNotificationTapData.add(data)
+            }
+            return
+        }
+
+        val tapKey = data[NotificationPayloadParser.EXTRA_TAP_NONCE]
+            ?: data[NotificationPayloadParser.EXTRA_NOTIFICATION_ID]?.let { "notif_$it" }
+            ?: data.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }
+
+        if (!consumedNotificationTapKeys.add(tapKey)) {
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val target = NotificationPayloadParser.resolveTapTarget(data)
+            when (target) {
+                is NotificationTapTarget.OpenSmartLink -> {
+                    notificationRepository.recordNotificationOpened(
+                        notificationId = target.notificationId,
+                        campaignId = target.campaignId,
+                        smartLinkId = target.smartLinkId
+                    )
+                    analyticsTracker.logNotificationOpened(
+                        notificationId = target.notificationId,
+                        campaignId = target.campaignId,
+                        notificationType = data[NotificationPayloadParser.EXTRA_NOTIFICATION_TYPE],
+                        isIncognito = activeTab.value.isIncognito
+                    )
+                    _isResolvingSmartLink.value = true
+                    try {
+                        val action = smartLinkCoordinator.openSmartLinkById(target.smartLinkId)
+                        applySmartLinkAction(action)
+                    } finally {
+                        _isResolvingSmartLink.value = false
+                    }
+                }
+                is NotificationTapTarget.OpenDestinationUrl -> {
+                    notificationRepository.recordNotificationOpened(
+                        notificationId = target.notificationId,
+                        campaignId = target.campaignId,
+                        smartLinkId = null
+                    )
+                    analyticsTracker.logNotificationOpened(
+                        notificationId = target.notificationId,
+                        campaignId = target.campaignId,
+                        notificationType = data[NotificationPayloadParser.EXTRA_NOTIFICATION_TYPE],
+                        isIncognito = activeTab.value.isIncognito
+                    )
+                    openUrlPreservingTabsOnMain(target.url, titleHint = target.titleHint)
+                }
+                is NotificationTapTarget.OpenDiscoverFeed -> {
+                    notificationRepository.recordNotificationOpened(
+                        notificationId = target.notificationId,
+                        campaignId = target.campaignId,
+                        smartLinkId = null
+                    )
+                    analyticsTracker.logNotificationOpened(
+                        notificationId = target.notificationId,
+                        campaignId = target.campaignId,
+                        notificationType = data[NotificationPayloadParser.EXTRA_NOTIFICATION_TYPE],
+                        isIncognito = activeTab.value.isIncognito
+                    )
+                    withContext(Dispatchers.Main) {
+                        selectDestination(BrowserDestination.DISCOVER)
+                    }
+                    refreshDiscover()
+                }
+                is NotificationTapTarget.InvalidOrInactive -> {
+                    _smartLinkNotice.value = SmartLinkNotice(
+                        linkId = target.notificationId.orEmpty(),
+                        title = "Notification Unavailable",
+                        message = target.reason,
+                        canRetry = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshNotificationPermissionState() {
+        val state = NotificationChannelManager.readPermissionState(getApplication<Application>().applicationContext)
+        _notificationPermissionState.value = state
+        viewModelScope.launch(Dispatchers.IO) {
+            notificationRepository.syncTopicSubscriptions(state.canReceiveSystemNotifications)
+            notificationRepository.refreshTokenIfPermitted(state.canReceiveSystemNotifications)
+        }
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        refreshNotificationPermissionState()
+        emitSnackbar(
+            if (granted) "Notifications enabled" else "Notification permission denied"
+        )
+    }
+
+    fun updateGeneralNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.notificationPreferencesStore.setGeneralNotificationsEnabled(enabled)
+            notificationRepository.syncTopicSubscriptions(_notificationPermissionState.value.canReceiveSystemNotifications)
+        }
+    }
+
+    fun updateDiscoverNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.notificationPreferencesStore.setDiscoverNotificationsEnabled(enabled)
+            notificationRepository.syncTopicSubscriptions(_notificationPermissionState.value.canReceiveSystemNotifications)
+        }
+    }
+
+    fun updatePromotionalNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.notificationPreferencesStore.setPromotionalNotificationsEnabled(enabled)
+            notificationRepository.syncTopicSubscriptions(_notificationPermissionState.value.canReceiveSystemNotifications)
+        }
+    }
+
+    private suspend fun checkDeferredSmartLinkIfFirstLaunch(
+        skipNavigationDueToDirectIntent: Boolean
+    ) {
+        val action = smartLinkCoordinator.checkDeferredSmartLinkOnFirstLaunch(
+            skipNavigationDueToDirectIntent = skipNavigationDueToDirectIntent
+        ) ?: return
+        applySmartLinkAction(action)
+    }
+
+    private suspend fun applySmartLinkAction(action: SmartLinkAction) {
+        when (action) {
+            is SmartLinkAction.IgnoredDuplicate -> Unit
+            is SmartLinkAction.OpenStandardUrl -> {
+                openUrlPreservingTabsOnMain(action.url, titleHint = null)
+            }
+            is SmartLinkAction.Navigate -> {
+                analyticsTracker.logSmartLinkOpened(
+                    linkId = action.linkId,
+                    campaignName = action.campaignName,
+                    isDeferred = action.isDeferred,
+                    isIncognito = activeTab.value.isIncognito
+                )
+                openUrlPreservingTabsOnMain(action.destinationUrl, titleHint = action.titleHint)
+                if (action.isDeferred) {
+                    emitSnackbar(action.titleHint?.let { "Opened Smart Link: $it" } ?: "Opened deferred Smart Link")
+                }
+            }
+            is SmartLinkAction.ShowNotice -> {
+                _smartLinkNotice.value = action.notice
+            }
+        }
+    }
+
+    private suspend fun openUrlPreservingTabsOnMain(url: String, titleHint: String?) {
+        withContext(Dispatchers.Main) {
+            val tab = activeTab.value
+            if (tab.isStartPage) {
+                loadUrlInActiveTab(url, titleHint = titleHint)
+            } else {
+                createNewTab(incognito = false, initialUrl = url, titleHint = titleHint)
+            }
+        }
+    }
+
+    fun loadUrlInActiveTab(url: String, titleHint: String? = null) {
+        val tab = activeTab.value
+        val normalizedUrl = if (settings.value.httpsOnly && url.startsWith("http://")) {
+            "https://" + url.removePrefix("http://")
+        } else {
+            url
+        }
+        _destination.value = BrowserDestination.HOME
+        _showTabSwitcher.value = false
+        _showHistorySheet.value = false
+        _findInPage.value = FindInPageState()
+
+        updateTab(tab.id) {
+            it.copy(
+                url = normalizedUrl,
+                title = titleHint ?: UrlClassifier.extractHost(normalizedUrl).ifBlank { normalizedUrl },
+                isStartPage = false,
+                isLoading = true,
+                progress = 10,
+                errorMessage = null,
+                failingUrl = null
+            )
+        }
+        webViewPool.loadUrl(tab.id, normalizedUrl, settings.value)
+    }
+
+    fun createNewTab(incognito: Boolean, initialUrl: String? = null, titleHint: String? = null) {
+        val currentSettings = settings.value
+        val normalizedInitialUrl = initialUrl?.takeIf { it.isNotBlank() }?.let { raw ->
+            if (currentSettings.httpsOnly && raw.startsWith("http://")) {
+                "https://" + raw.removePrefix("http://")
+            } else {
+                raw
+            }
+        }
+        val newTab = BrowserTab(
+            title = titleHint
+                ?: normalizedInitialUrl?.let { UrlClassifier.extractHost(it).ifBlank { it } }
+                ?: if (incognito) "Incognito Tab" else "Start Page",
+            url = normalizedInitialUrl ?: "",
+            isStartPage = normalizedInitialUrl.isNullOrBlank(),
+            isIncognito = incognito,
+            isDesktopMode = currentSettings.defaultDesktopMode,
+            isLoading = !normalizedInitialUrl.isNullOrBlank()
+        )
+        _tabs.update { it + newTab }
+        _activeTabId.value = newTab.id
+        _destination.value = BrowserDestination.HOME
+        _showTabSwitcher.value = false
+        _showHistorySheet.value = false
+        _findInPage.value = FindInPageState()
+    }
+
+    fun selectTab(tabId: String) {
+        if (_tabs.value.any { it.id == tabId }) {
+            _activeTabId.value = tabId
+            _destination.value = BrowserDestination.HOME
+            _showTabSwitcher.value = false
+            _findInPage.value = FindInPageState()
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val currentList = _tabs.value
+        val target = currentList.firstOrNull { it.id == tabId } ?: return
+        val remaining = currentList.filterNot { it.id == tabId }
+
+        val hasRemainingIncognito = remaining.any { it.isIncognito }
+        webViewPool.removeTab(tabId, target.isIncognito, hasRemainingIncognito)
+        lastRecordedHistoryByTab.remove(tabId)
+
+        if (remaining.isEmpty()) {
+            val replacement = BrowserTab(
+                title = "Start Page",
+                isStartPage = true,
+                isDesktopMode = settings.value.defaultDesktopMode
+            )
+            _tabs.value = listOf(replacement)
+            _activeTabId.value = replacement.id
+            _showTabSwitcher.value = false
+        } else {
+            _tabs.value = remaining
+            if (_activeTabId.value == tabId) {
+                _activeTabId.value = remaining.last().id
+            }
+        }
+    }
+
+    fun closeAllTabs(incognitoOnly: Boolean = false) {
+        val currentList = _tabs.value
+        val toClose = if (incognitoOnly) currentList.filter { it.isIncognito } else currentList
+        val remaining = if (incognitoOnly) currentList.filterNot { it.isIncognito } else emptyList()
+
+        toClose.forEach { tab ->
+            webViewPool.removeTab(
+                tabId = tab.id,
+                wasIncognito = tab.isIncognito,
+                hasRemainingIncognito = remaining.any { it.isIncognito }
+            )
+            lastRecordedHistoryByTab.remove(tab.id)
+        }
+
+        if (remaining.isEmpty()) {
+            val replacement = BrowserTab(
+                title = "Start Page",
+                isStartPage = true,
+                isDesktopMode = settings.value.defaultDesktopMode
+            )
+            _tabs.value = listOf(replacement)
+            _activeTabId.value = replacement.id
+        } else {
+            _tabs.value = remaining
+            if (remaining.none { it.id == _activeTabId.value }) {
+                _activeTabId.value = remaining.last().id
+            }
+        }
+        _showTabSwitcher.value = false
+    }
+
+    fun goBackInActiveTab(): Boolean {
+        val tab = activeTab.value
+        if (tab.isStartPage) return false
+        val wv = webViewPool.getWebView(tab.id)
+        return if (wv != null && wv.canGoBack()) {
+            updateTab(tab.id) { it.copy(errorMessage = null, failingUrl = null) }
+            wv.goBack()
+            true
+        } else {
+            goHomeInActiveTab()
+            true
+        }
+    }
+
+    fun goForwardInActiveTab() {
+        val tab = activeTab.value
+        val wv = webViewPool.getWebView(tab.id) ?: return
+        if (wv.canGoForward()) {
+            updateTab(tab.id) { it.copy(errorMessage = null, failingUrl = null) }
+            wv.goForward()
+        }
+    }
+
+    fun reloadOrStopActiveTab() {
+        val tab = activeTab.value
+        if (tab.isStartPage) return
+        val wv = webViewPool.getWebView(tab.id) ?: return
+        if (tab.isLoading) {
+            wv.stopLoading()
+            updateTab(tab.id) { it.copy(isLoading = false, progress = 100) }
+        } else {
+            updateTab(tab.id) { it.copy(errorMessage = null, failingUrl = null, isLoading = true) }
+            wv.reload()
+        }
+    }
+
+    fun retryFailedPage() {
+        val tab = activeTab.value
+        val url = tab.failingUrl ?: tab.url
+        if (url.isNotBlank()) {
+            loadUrlInActiveTab(url)
+        }
+    }
+
+    fun goHomeInActiveTab() {
+        val tab = activeTab.value
+        val remainingIncognito = _tabs.value.any { it.id != tab.id && it.isIncognito }
+        webViewPool.removeTab(tab.id, tab.isIncognito, remainingIncognito)
+        lastRecordedHistoryByTab.remove(tab.id)
+        _findInPage.value = FindInPageState()
+        updateTab(tab.id) {
+            it.copy(
+                title = if (it.isIncognito) "Incognito Tab" else "Start Page",
+                url = "",
+                isStartPage = true,
+                isLoading = false,
+                progress = 0,
+                canGoBack = false,
+                canGoForward = false,
+                errorMessage = null,
+                failingUrl = null
+            )
+        }
+    }
+
+    fun toggleDesktopModeForActiveTab() {
+        val tab = activeTab.value
+        val nextDesktop = !tab.isDesktopMode
+        updateTab(tab.id) { it.copy(isDesktopMode = nextDesktop) }
+        val wv = webViewPool.getWebView(tab.id)
+        if (wv != null && !tab.isStartPage) {
+            webViewPool.applySettings(wv, tab.copy(isDesktopMode = nextDesktop), settings.value)
+            wv.reload()
+        }
+        emitSnackbar(if (nextDesktop) "Desktop site enabled" else "Mobile site enabled")
+    }
+
+    fun toggleFindInPage(visible: Boolean) {
+        val tab = activeTab.value
+        if (!visible) {
+            webViewPool.getWebView(tab.id)?.clearMatches()
+            _findInPage.value = FindInPageState(isVisible = false)
+        } else {
+            _findInPage.value = FindInPageState(isVisible = true)
+        }
+    }
+
+    fun updateFindQuery(query: String) {
+        _findInPage.update { it.copy(query = query) }
+        val wv = webViewPool.getWebView(activeTab.value.id) ?: return
+        if (query.isBlank()) {
+            wv.clearMatches()
+            _findInPage.update { it.copy(activeMatchIndex = 0, totalMatches = 0) }
+        } else {
+            wv.findAllAsync(query)
+        }
+    }
+
+    fun findNextMatch(forward: Boolean) {
+        webViewPool.getWebView(activeTab.value.id)?.findNext(forward)
+    }
+
+    fun toggleBookmarkForActiveTab() {
+        val tab = activeTab.value
+        if (tab.isStartPage || tab.url.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val host = UrlClassifier.extractHost(tab.url)
+            val added = repository.toggleBookmark(tab.url, tab.title, host)
+            emitSnackbar(if (added) "Bookmark saved" else "Bookmark removed")
+        }
+    }
+
+    fun addManualBookmark(title: String, rawUrl: String, folder: String) {
+        val resolved = UrlClassifier.resolveInput(rawUrl, settings.value.searchEngine, false)
+        val host = UrlClassifier.extractHost(resolved)
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.addBookmark(resolved, title.ifBlank { host }, host, folder.ifBlank { "General" })
+            emitSnackbar("Bookmark added")
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteBookmark(id)
+        }
+    }
+
+    fun addShortcut(title: String, rawUrl: String) {
+        val resolved = UrlClassifier.resolveInput(rawUrl, settings.value.searchEngine, false)
+        val host = UrlClassifier.extractHost(resolved)
+        val palette = listOf(0xFF2563EB, 0xFF0891B2, 0xFFEA580C, 0xFF059669, 0xFF7C3AED, 0xFFDC2626)
+        val accent = palette[(title.length + host.length) % palette.size]
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.addShortcut(title.ifBlank { host }, resolved, accent)
+            emitSnackbar("Shortcut added to Home")
+        }
+    }
+
+    fun deleteShortcut(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteShortcut(id)
+        }
+    }
+
+    fun deleteHistoryItem(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteHistoryItem(id)
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearHistory()
+            emitSnackbar("Browsing history cleared")
+        }
+    }
+
+    fun confirmDownload(prompt: DownloadPrompt) {
+        _pendingDownloadPrompt.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val systemId = webViewPool.enqueueSystemDownload(prompt)
+                repository.recordDownload(
+                    DownloadEntity(
+                        systemDownloadId = systemId,
+                        fileName = prompt.suggestedFileName,
+                        url = prompt.url,
+                        mimeType = prompt.mimeType,
+                        totalBytes = prompt.contentLength,
+                        status = "RUNNING"
+                    )
+                )
+                emitSnackbar("Downloading ${prompt.suggestedFileName}")
+                repeat(10) {
+                    delay(2000)
+                    refreshDownloadStatusesInternal()
+                    val stillRunning = repository.getAllDownloadsOnce()
+                        .any { it.systemDownloadId == systemId && (it.status == "RUNNING" || it.status == "QUEUED") }
+                    if (!stillRunning) return@launch
+                }
+            } catch (e: Exception) {
+                emitSnackbar("Download failed: ${e.message ?: "Unable to start"}")
+            }
+        }
+    }
+
+    fun dismissDownloadPrompt() {
+        _pendingDownloadPrompt.value = null
+    }
+
+    fun refreshDownloadStatuses() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshDownloadStatusesInternal()
+        }
+    }
+
+    private suspend fun refreshDownloadStatusesInternal() {
+        val all = repository.getAllDownloadsOnce()
+        for (item in all) {
+            if (item.systemDownloadId > 0L && (item.status == "RUNNING" || item.status == "QUEUED")) {
+                val result = webViewPool.queryDownloadStatus(item.systemDownloadId)
+                if (result != null) {
+                    val (status, totalBytes, localUri) = result
+                    repository.updateDownloadStatus(
+                        systemDownloadId = item.systemDownloadId,
+                        status = status,
+                        totalBytes = if (totalBytes > 0) totalBytes else item.totalBytes,
+                        localUri = localUri ?: item.localUri
+                    )
+                } else {
+                    repository.updateDownloadStatus(
+                        systemDownloadId = item.systemDownloadId,
+                        status = "FAILED",
+                        totalBytes = item.totalBytes,
+                        localUri = item.localUri
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteDownloadRecord(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteDownload(id)
+        }
+    }
+
+    fun resolvePermissionPrompt(allow: Boolean) {
+        val prompt = _pendingPermissionPrompt.value ?: return
+        _pendingPermissionPrompt.value = null
+        when (prompt) {
+            is WebPermissionPrompt.Geolocation -> {
+                prompt.callback.invoke(prompt.origin, allow, false)
+            }
+            is WebPermissionPrompt.MediaCapture -> {
+                if (allow) {
+                    prompt.request.grant(prompt.request.resources)
+                } else {
+                    prompt.request.deny()
+                }
+            }
+        }
+    }
+
+    fun deliverFileChooserResult(uris: Array<Uri>?) {
+        val pending = _pendingFileChooser.value ?: return
+        _pendingFileChooser.value = null
+        pending.filePathCallback.onReceiveValue(uris)
+    }
+
+    fun updateSearchEngine(engine: SearchEngine) {
+        viewModelScope.launch { repository.setSearchEngine(engine) }
+    }
+
+    fun updateThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { repository.setThemeMode(mode) }
+    }
+
+    fun updateJavaScriptEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setJavaScriptEnabled(enabled)
+            refreshAllWebViewSettings()
+        }
+    }
+
+    fun updateBlockPopups(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockPopups(enabled)
+            refreshAllWebViewSettings()
+        }
+    }
+
+    fun updateHttpsOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setHttpsOnly(enabled)
+            refreshAllWebViewSettings()
+        }
+    }
+
+    fun updateDoNotTrack(enabled: Boolean) {
+        viewModelScope.launch { repository.setDoNotTrack(enabled) }
+    }
+
+    fun updateDefaultDesktopMode(enabled: Boolean) {
+        viewModelScope.launch { repository.setDefaultDesktopMode(enabled) }
+    }
+
+    fun updateAskLocationPermission(enabled: Boolean) {
+        viewModelScope.launch { repository.setAskLocationPermission(enabled) }
+    }
+
+    fun updateAskCameraMicPermission(enabled: Boolean) {
+        viewModelScope.launch { repository.setAskCameraMicPermission(enabled) }
+    }
+
+    fun clearBrowsingData(clearHistory: Boolean, clearCookies: Boolean, clearCache: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (clearHistory) {
+                repository.clearHistory()
+            }
+        }
+        webViewPool.clearAllBrowserData(clearCookies = clearCookies, clearCache = clearCache)
+        emitSnackbar("Selected browsing data cleared")
+    }
+
+    private fun refreshAllWebViewSettings() {
+        val currentSettings = settings.value
+        _tabs.value.forEach { tab ->
+            webViewPool.getWebView(tab.id)?.let { wv ->
+                webViewPool.applySettings(wv, tab, currentSettings)
+            }
+        }
+    }
+
+    private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        _tabs.update { list ->
+            list.map { if (it.id == tabId) transform(it) else it }
+        }
+    }
+
+    private fun emitSnackbar(message: String) {
+        viewModelScope.launch {
+            _snackbarEvents.emit(message)
+        }
+    }
+
+    // --- WebViewCallbacks ---
+
+    override fun onPageStarted(tabId: String, url: String) {
+        updateTab(tabId) {
+            if (it.isStartPage) it
+            else it.copy(
+                url = url,
+                isLoading = true,
+                progress = 15,
+                errorMessage = null,
+                failingUrl = null
+            )
+        }
+    }
+
+    override fun onPageFinished(
+        tabId: String,
+        url: String,
+        title: String?,
+        canGoBack: Boolean,
+        canGoForward: Boolean
+    ) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (tab.isStartPage) return
+        val resolvedTitle = title?.takeIf { it.isNotBlank() } ?: UrlClassifier.extractHost(url)
+        updateTab(tabId) {
+            it.copy(
+                url = url,
+                title = resolvedTitle,
+                isLoading = false,
+                progress = 100,
+                canGoBack = canGoBack,
+                canGoForward = canGoForward
+            )
+        }
+        if (!tab.isIncognito && tab.errorMessage == null && lastRecordedHistoryByTab[tabId] != url) {
+            lastRecordedHistoryByTab[tabId] = url
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.recordHistoryVisit(
+                    url = url,
+                    title = resolvedTitle,
+                    host = UrlClassifier.extractHost(url)
+                )
+            }
+        }
+    }
+
+    override fun onProgressChanged(tabId: String, progress: Int, title: String?) {
+        updateTab(tabId) { tab ->
+            if (tab.isStartPage) tab
+            else tab.copy(
+                progress = progress,
+                isLoading = progress in 1..99,
+                title = title?.takeIf { it.isNotBlank() } ?: tab.title
+            )
+        }
+    }
+
+    override fun onReceivedError(tabId: String, failingUrl: String, description: String) {
+        updateTab(tabId) {
+            it.copy(
+                isLoading = false,
+                progress = 100,
+                errorMessage = description,
+                failingUrl = failingUrl
+            )
+        }
+    }
+
+    override fun onFindResult(tabId: String, activeMatchOrdinal: Int, numberOfMatches: Int) {
+        if (tabId == activeTab.value.id) {
+            _findInPage.update {
+                it.copy(
+                    activeMatchIndex = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0,
+                    totalMatches = numberOfMatches
+                )
+            }
+        }
+    }
+
+    override fun onDownloadRequested(prompt: DownloadPrompt) {
+        _pendingDownloadPrompt.value = prompt
+    }
+
+    override fun onGeolocationPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+        if (!settings.value.askLocationPermission) {
+            callback.invoke(origin, false, false)
+            return
+        }
+        _pendingPermissionPrompt.value = WebPermissionPrompt.Geolocation(origin, callback)
+    }
+
+    override fun onPermissionPrompt(request: PermissionRequest) {
+        if (!settings.value.askCameraMicPermission) {
+            request.deny()
+            return
+        }
+        val needsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        val needsMic = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+        if (!needsCamera && !needsMic) {
+            request.deny()
+            return
+        }
+        _pendingPermissionPrompt.value = WebPermissionPrompt.MediaCapture(
+            origin = request.origin?.toString().orEmpty(),
+            needsCamera = needsCamera,
+            needsMicrophone = needsMic,
+            request = request
+        )
+    }
+
+    override fun onShowFileChooser(
+        filePathCallback: ValueCallback<Array<Uri>>,
+        allowMultiple: Boolean,
+        acceptTypes: Array<String>
+    ) {
+        _pendingFileChooser.value?.filePathCallback?.onReceiveValue(null)
+        _pendingFileChooser.value = FileChooserRequest(
+            filePathCallback = filePathCallback,
+            allowMultiple = allowMultiple,
+            acceptTypes = acceptTypes
+        )
+    }
+
+    override fun onOpenExternalUrl(url: String) {
+        loadUrlInActiveTab(url)
+    }
+
+    override fun isHttpsOnlyEnabled(): Boolean = settings.value.httpsOnly
+
+    fun onActivityPause() {
+        webViewPool.pauseAll()
+    }
+
+    fun onActivityResume() {
+        val current = activeTab.value
+        if (!current.isStartPage && _destination.value == BrowserDestination.HOME) {
+            webViewPool.resumeTab(current.id)
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        (authRepository as? FirebaseAuthRepository)?.release()
+        webViewPool.destroyAll()
+    }
+}
+
+class BrowserViewModelFactory(private val application: Application) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        val db = BrowserDatabase.getInstance(application)
+        val prefs = BrowserPreferences(application)
+        val repo = BrowserRepository(
+            bookmarkDao = db.bookmarkDao(),
+            historyDao = db.historyDao(),
+            downloadDao = db.downloadDao(),
+            shortcutDao = db.shortcutDao(),
+            preferences = prefs
+        )
+        val firebaseProvider = FirebaseClientProvider(application)
+        val functionsGateway = FirebaseFunctionsGateway(firebaseProvider)
+        val remoteDiscoverSource = FirestoreDiscoverContentSource(firebaseProvider)
+        val discoverRepo = DiscoverRepository(
+            contentSource = LocalCuratedDiscoverSource(),
+            remoteSource = remoteDiscoverSource,
+            isRemoteConfigured = { firebaseProvider.availability.isConfigured }
+        )
+        return BrowserViewModel(
+            application = application,
+            repository = repo,
+            discoverRepository = discoverRepo,
+            firebaseProvider = firebaseProvider,
+            authRepository = FirebaseAuthRepository(firebaseProvider),
+            userProfileRepository = FirestoreUserProfileRepository(firebaseProvider),
+            remoteShortcutRepository = FirestoreShortcutRepository(firebaseProvider),
+            remoteConfigRepository = FirestoreRemoteConfigRepository(firebaseProvider),
+            analyticsTracker = BrowserAnalyticsTracker(firebaseProvider),
+            notificationRepository = NotificationRepository(
+                preferencesStore = prefs,
+                fcmGateway = FirebaseMessagingGateway(firebaseProvider),
+                backendGateway = FirebaseNotificationBackendGateway(functionsGateway)
+            ),
+            smartLinkResolver = FirebaseSmartLinkRepository(firebaseProvider, functionsGateway),
+            installReferrerSource = PlayInstallReferrerSource(application)
+        ) as T
+    }
+}

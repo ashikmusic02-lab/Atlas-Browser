@@ -1,0 +1,312 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Admin authority comes strictly from verified Firebase Auth custom claims
+    // provisioned server-side via Firebase Admin SDK — never from any client-writable field.
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidHttpUrl(url) {
+      return url is string &&
+        url.size() >= 8 &&
+        url.size() <= 2048 &&
+        url.matches('^https?://[^\\s/$.?#][^\\s]*$');
+    }
+
+    function isValidOptionalHttpUrl(data, field) {
+      return !(field in data) || data[field] == null || isValidHttpUrl(data[field]);
+    }
+
+    function isValidUserProfile(data, expectedUid) {
+      return data.keys().hasOnly([
+          'userId',
+          'displayName',
+          'email',
+          'photoUrl',
+          'preferredTheme',
+          'preferredSearchEngine',
+          'role',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        data.userId == expectedUid &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 80 &&
+        isValidOptionalString(data, 'email', 160) &&
+        isValidOptionalString(data, 'photoUrl', 500) &&
+        data.preferredTheme is string &&
+        data.preferredTheme.size() >= 1 &&
+        data.preferredTheme.size() <= 24 &&
+        data.preferredSearchEngine is string &&
+        data.preferredSearchEngine.size() >= 1 &&
+        data.preferredSearchEngine.size() <= 24 &&
+        data.role == 'USER' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidDiscoverPost(data) {
+      return data.keys().hasOnly([
+          'title',
+          'description',
+          'thumbnailUrl',
+          'destinationUrl',
+          'categoryId',
+          'categoryLabel',
+          'sourceName',
+          'readTimeLabel',
+          'published',
+          'featured',
+          'trending',
+          'recommendedWebsite',
+          'sponsored',
+          'sortOrder',
+          'publishedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 180 &&
+        data.description is string &&
+        data.description.size() >= 1 &&
+        data.description.size() <= 1000 &&
+        isValidOptionalHttpUrl(data, 'thumbnailUrl') &&
+        isValidHttpUrl(data.destinationUrl) &&
+        data.categoryId is string &&
+        data.categoryId.size() >= 1 &&
+        data.categoryId.size() <= 64 &&
+        isValidOptionalString(data, 'categoryLabel', 64) &&
+        isValidOptionalString(data, 'sourceName', 80) &&
+        isValidOptionalString(data, 'readTimeLabel', 40) &&
+        data.published is bool &&
+        isValidOptionalBool(data, 'featured') &&
+        isValidOptionalBool(data, 'trending') &&
+        isValidOptionalBool(data, 'recommendedWebsite') &&
+        isValidOptionalBool(data, 'sponsored') &&
+        (!( 'sortOrder' in data ) || data.sortOrder is int) &&
+        (!( 'publishedAt' in data ) || data.publishedAt == null || data.publishedAt is timestamp) &&
+        (!( 'createdAt' in data ) || data.createdAt == null || data.createdAt is timestamp) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidDiscoverCategory(data) {
+      return data.keys().hasOnly(['label', 'sortOrder', 'active', 'updatedAt']) &&
+        data.label is string &&
+        data.label.size() >= 1 &&
+        data.label.size() <= 64 &&
+        data.sortOrder is int &&
+        data.active is bool &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidWebsiteShortcut(data) {
+      return data.keys().hasOnly([
+          'name',
+          'destinationUrl',
+          'iconUrl',
+          'displayOrder',
+          'active',
+          'accentColorHex',
+          'updatedAt'
+        ]) &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 40 &&
+        isValidHttpUrl(data.destinationUrl) &&
+        isValidOptionalHttpUrl(data, 'iconUrl') &&
+        data.displayOrder is int &&
+        data.active is bool &&
+        (!( 'accentColorHex' in data ) || data.accentColorHex is int) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidRemoteAppConfig(data) {
+      return data.keys().hasOnly([
+          'discoverEnabled',
+          'shortcutsSyncEnabled',
+          'managedShortcutsOnly',
+          'featuredSectionEnabled',
+          'homeDiscoverPreviewEnabled',
+          'maxHomeShortcuts',
+          'defaultSearchEngine',
+          'maintenanceMode',
+          'minSupportedVersionCode',
+          'announcementBanner',
+          'contentRevision',
+          'adsEnabled',
+          'bannerEnabled',
+          'interstitialEnabled',
+          'rewardedEnabled',
+          'homeBannerEnabled',
+          'discoverBannerEnabled',
+          'interstitialFrequency',
+          'minimumInterstitialInterval',
+          'updatedAt'
+        ]) &&
+        data.discoverEnabled is bool &&
+        data.shortcutsSyncEnabled is bool &&
+        isValidOptionalBool(data, 'managedShortcutsOnly') &&
+        isValidOptionalBool(data, 'featuredSectionEnabled') &&
+        isValidOptionalBool(data, 'homeDiscoverPreviewEnabled') &&
+        (!( 'maxHomeShortcuts' in data ) || (data.maxHomeShortcuts is int && data.maxHomeShortcuts >= 1 && data.maxHomeShortcuts <= 16)) &&
+        isValidOptionalString(data, 'defaultSearchEngine', 24) &&
+        isValidOptionalBool(data, 'maintenanceMode') &&
+        (!( 'minSupportedVersionCode' in data ) || (data.minSupportedVersionCode is int && data.minSupportedVersionCode >= 1)) &&
+        isValidOptionalString(data, 'announcementBanner', 240) &&
+        (!( 'contentRevision' in data ) || (data.contentRevision is int && data.contentRevision >= 0)) &&
+        isValidOptionalBool(data, 'adsEnabled') &&
+        isValidOptionalBool(data, 'bannerEnabled') &&
+        isValidOptionalBool(data, 'interstitialEnabled') &&
+        isValidOptionalBool(data, 'rewardedEnabled') &&
+        isValidOptionalBool(data, 'homeBannerEnabled') &&
+        isValidOptionalBool(data, 'discoverBannerEnabled') &&
+        (!( 'interstitialFrequency' in data ) || (data.interstitialFrequency is int && data.interstitialFrequency >= 1)) &&
+        (!( 'minimumInterstitialInterval' in data ) || (data.minimumInterstitialInterval is int && data.minimumInterstitialInterval >= 0)) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    // Discover posts: public/browser users may read only published posts;
+    // verified Admins can manage all posts (with URL and schema validation).
+    match /discover_posts/{postId} {
+      allow read: if isAdmin() || resource.data.published == true;
+      allow create, update: if isAdmin() && isValidDiscoverPost(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Discover categories: public/browser users may read only active categories.
+    match /discover_categories/{categoryId} {
+      allow read: if isAdmin() || resource.data.active == true;
+      allow create, update: if isAdmin() && isValidDiscoverCategory(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Quick Access website shortcuts: public/browser users may read only active shortcuts.
+    match /website_shortcuts/{shortcutId} {
+      allow read: if isAdmin() || resource.data.active == true;
+      allow create, update: if isAdmin() && isValidWebsiteShortcut(incoming());
+      allow delete: if isAdmin();
+    }
+
+    // Public non-sensitive remote app configuration (no executable code fields allowed).
+    match /app_config/{configId} {
+      allow read: if configId == 'public' || isAdmin();
+      allow create, update: if isAdmin() && configId == 'public' && isValidRemoteAppConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Authenticated browser user profiles: strictly owner-scoped; ordinary clients cannot escalate role.
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == incoming().updatedAt;
+
+      allow update: if isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().role == existing().role;
+
+      allow delete: if isOwner(userId);
+    }
+
+    // Server-computed Admin dashboard stats & activity logs: readable only by verified Admins,
+    // written exclusively by Cloud Functions / Admin SDK.
+    match /admin_dashboard/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /admin_activity_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Reserved & Smart Link collections: Admin read-only, client write denied (Cloud Functions only).
+    match /smart_links/{linkId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /smart_link_stats/{linkId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /smart_link_dedupe/{dedupeId} {
+      allow read, write: if false;
+    }
+
+    match /campaign_analytics/{campaignId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Phase 7 Push Notification & Campaign collections:
+    // Admin read-only history & campaign metadata; writes strictly via Cloud Functions.
+    match /notifications/{notificationId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /notification_campaigns/{campaignId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Strictly server-only deduplication and hashed FCM device token records:
+    // never readable by Android users or the Admin Web Panel.
+    match /notification_dedupe/{dedupeId} {
+      allow read, write: if false;
+    }
+
+    match /fcm_device_tokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /admins/{adminId} {
+      allow read, write: if false;
+    }
+
+    // Default deny catch-all.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

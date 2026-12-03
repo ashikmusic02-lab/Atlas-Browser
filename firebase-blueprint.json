@@ -1,0 +1,297 @@
+{
+  "entities": {
+    "DiscoverPost": {
+      "title": "DiscoverPost",
+      "description": "Discover editorial card or promoted portal managed by the separate Admin Panel.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Headline of the Discover post (1..180 chars)." },
+        "description": { "type": "string", "description": "Short summary displayed on Discover cards and detail sheets (1..1000 chars)." },
+        "thumbnailUrl": { "type": "string", "description": "Optional HTTP/HTTPS image URL for card artwork." },
+        "destinationUrl": { "type": "string", "description": "Validated HTTP/HTTPS destination URL opened in Atlas Browser." },
+        "categoryId": { "type": "string", "description": "Identifier referencing a DiscoverCategory." },
+        "categoryLabel": { "type": "string", "description": "Human-readable category display label." },
+        "sourceName": { "type": "string", "description": "Publisher or site name." },
+        "readTimeLabel": { "type": "string", "description": "Short badge such as '3 min' or 'Web'." },
+        "published": { "type": "boolean", "description": "Whether the post is visible to browser users." },
+        "featured": { "type": "boolean", "description": "Highlights item in the Featured carousel." },
+        "trending": { "type": "boolean", "description": "Highlights item in Trending Now." },
+        "recommendedWebsite": { "type": "boolean", "description": "Highlights item in Recommended Websites." },
+        "sponsored": { "type": "boolean", "description": "Marks sponsored content disclosures." },
+        "sortOrder": { "type": "integer", "description": "Optional ordering priority." },
+        "publishedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when published." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update server timestamp." }
+      },
+      "required": ["title", "description", "destinationUrl", "categoryId", "published", "updatedAt"]
+    },
+    "DiscoverCategory": {
+      "title": "DiscoverCategory",
+      "description": "Remotely configured category chip for filtering Discover posts.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "description": "Category display name." },
+        "sortOrder": { "type": "integer", "description": "Display order among category chips." },
+        "active": { "type": "boolean", "description": "Whether this category is currently active." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "sortOrder", "active", "updatedAt"]
+    },
+    "WebsiteShortcut": {
+      "title": "WebsiteShortcut",
+      "description": "Curated Quick Access website shortcut published by the Admin Panel.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Short label shown under the shortcut tile." },
+        "destinationUrl": { "type": "string", "description": "Validated HTTP/HTTPS URL." },
+        "iconUrl": { "type": "string", "description": "Optional HTTP/HTTPS icon URL." },
+        "displayOrder": { "type": "integer", "description": "Sort position on the Home Start screen." },
+        "active": { "type": "boolean", "description": "Whether shortcut syncs to clients." },
+        "accentColorHex": { "type": "integer", "description": "Fallback ARGB color value." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "destinationUrl", "displayOrder", "active", "updatedAt"]
+    },
+    "SmartLink": {
+      "title": "SmartLink",
+      "description": "Server-generated Smart Link record managed by authorized Admins via Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "linkId": { "type": "string", "description": "Unique non-guessable 12-char URL-safe identifier matching document ID." },
+        "slug": { "type": "string" },
+        "originalUrl": { "type": "string", "description": "Validated public http/https destination URL." },
+        "destinationUrl": { "type": "string" },
+        "postTitle": { "type": "string" },
+        "title": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "campaignName": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "category": { "type": "string" },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "description": "Firebase Auth UID of creating Admin." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["linkId", "originalUrl", "postTitle", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SmartLinkStats": {
+      "title": "SmartLinkStats",
+      "description": "Deduplicated per-link click, app open, Play Store redirect, and deferred resolution metrics.",
+      "type": "object",
+      "properties": {
+        "linkId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "totalClicks": { "type": "integer" },
+        "appOpens": { "type": "integer" },
+        "playStoreRedirects": { "type": "integer" },
+        "deferredResolutions": { "type": "integer" },
+        "lastEventAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["linkId", "totalClicks", "appOpens", "playStoreRedirects", "deferredResolutions"]
+    },
+    "RemoteAppConfig": {
+      "title": "RemoteAppConfig",
+      "description": "Public browser feature flags and non-sensitive runtime configuration.",
+      "type": "object",
+      "properties": {
+        "discoverEnabled": { "type": "boolean" },
+        "shortcutsSyncEnabled": { "type": "boolean" },
+        "managedShortcutsOnly": { "type": "boolean" },
+        "featuredSectionEnabled": { "type": "boolean" },
+        "homeDiscoverPreviewEnabled": { "type": "boolean" },
+        "maxHomeShortcuts": { "type": "integer" },
+        "defaultSearchEngine": { "type": "string" },
+        "maintenanceMode": { "type": "boolean" },
+        "minSupportedVersionCode": { "type": "integer" },
+        "announcementBanner": { "type": "string" },
+        "contentRevision": { "type": "integer", "description": "Monotonically incremented by Admin backend when Discover posts/categories change." },
+        "adsEnabled": { "type": "boolean" },
+        "bannerEnabled": { "type": "boolean" },
+        "interstitialEnabled": { "type": "boolean" },
+        "rewardedEnabled": { "type": "boolean" },
+        "homeBannerEnabled": { "type": "boolean" },
+        "discoverBannerEnabled": { "type": "boolean" },
+        "interstitialFrequency": { "type": "integer" },
+        "minimumInterstitialInterval": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["discoverEnabled", "shortcutsSyncEnabled", "featuredSectionEnabled", "homeDiscoverPreviewEnabled", "maxHomeShortcuts", "contentRevision", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated browser user profile and synced preferences scoped strictly to the owning user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching the document ID." },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "preferredTheme": { "type": "string" },
+        "preferredSearchEngine": { "type": "string" },
+        "role": { "type": "string", "enum": ["USER"], "description": "Always USER for Android browser clients." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "preferredTheme", "preferredSearchEngine", "role", "createdAt", "updatedAt"]
+    },
+    "CampaignAnalyticsSummary": {
+      "title": "CampaignAnalyticsSummary",
+      "description": "Backend-aggregated campaign analytics summary (admin/backend access only).",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string" },
+        "totalClicks": { "type": "integer" },
+        "appOpens": { "type": "integer" },
+        "playStoreRedirects": { "type": "integer" },
+        "deferredResolutions": { "type": "integer" },
+        "lastClickAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignId", "totalClicks"]
+    },
+    "AdminDashboardStats": {
+      "title": "AdminDashboardStats",
+      "description": "Real-time server-computed statistics for the separate Admin Web Panel dashboard.",
+      "type": "object",
+      "properties": {
+        "totalPublishedPosts": { "type": "integer" },
+        "totalDraftPosts": { "type": "integer" },
+        "totalPosts": { "type": "integer" },
+        "totalCategories": { "type": "integer" },
+        "totalActiveCategories": { "type": "integer" },
+        "totalActiveShortcuts": { "type": "integer" },
+        "totalShortcuts": { "type": "integer" },
+        "totalSmartLinks": { "type": "integer" },
+        "totalActiveSmartLinks": { "type": "integer" },
+        "totalSmartLinkClicks": { "type": "integer" },
+        "totalSmartLinkAppOpens": { "type": "integer" },
+        "totalSmartLinkPlayRedirects": { "type": "integer" },
+        "totalSmartLinkDeferredResolutions": { "type": "integer" },
+        "totalNotificationsCreated": { "type": "integer" },
+        "totalNotificationsSent": { "type": "integer" },
+        "totalScheduledNotifications": { "type": "integer" },
+        "totalNotificationCampaigns": { "type": "integer" },
+        "totalConfirmedNotificationOpens": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalPublishedPosts", "totalCategories", "totalActiveShortcuts", "totalSmartLinks", "updatedAt"]
+    },
+    "PushNotification": {
+      "title": "PushNotification",
+      "description": "Notification message record and honest dispatch/open telemetry managed by Cloud Functions.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "notificationType": { "type": "string", "enum": ["general_announcement", "new_discover_post", "featured_content", "new_browser_feature", "important_service", "smart_link_campaign"] },
+        "targetTopic": { "type": "string", "enum": ["general", "discover", "announcements", "promotions"] },
+        "destinationUrl": { "type": "string" },
+        "smartLinkId": { "type": "string" },
+        "status": { "type": "string", "enum": ["DRAFT", "SCHEDULED", "SENDING", "SENT", "CANCELLED", "FAILED"] },
+        "active": { "type": "boolean" },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "sentAt": { "type": "string", "format": "date-time" },
+        "dispatchAccepted": { "type": "integer" },
+        "confirmedOpens": { "type": "integer" },
+        "deliveryReceiptMode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["notificationId", "title", "message", "notificationType", "targetTopic", "status", "active", "createdAt"]
+    },
+    "NotificationCampaign": {
+      "title": "NotificationCampaign",
+      "description": "Campaign grouping notification content, audience topic, schedule, and linked Smart Link.",
+      "type": "object",
+      "properties": {
+        "campaignDocId": { "type": "string" },
+        "campaignName": { "type": "string" },
+        "campaignDescription": { "type": "string" },
+        "notificationId": { "type": "string" },
+        "targetTopic": { "type": "string" },
+        "notificationType": { "type": "string" },
+        "smartLinkId": { "type": "string" },
+        "status": { "type": "string" },
+        "scheduledAt": { "type": "string", "format": "date-time" },
+        "confirmedOpens": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignDocId", "campaignName", "notificationId", "targetTopic", "status", "createdAt"]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Append-only audit trail recorded by Cloud Functions for Admin Panel operations.",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" },
+        "summary": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "entityType", "entityId", "actorUid", "createdAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"],
+    "customClaims": {
+      "admin": "Boolean set strictly via Firebase Admin SDK for verified Admin Web Panel operators; never assigned to ordinary Android browser users."
+    }
+  },
+  "firestore": {
+    "/discover_posts/{postId}": {
+      "schema": { "$ref": "#/entities/DiscoverPost" },
+      "description": "Published Discover posts readable by browser clients; all posts readable/writable only by verified Admins."
+    },
+    "/discover_categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/DiscoverCategory" },
+      "description": "Active Discover categories readable by browser clients; managed by verified Admins."
+    },
+    "/website_shortcuts/{shortcutId}": {
+      "schema": { "$ref": "#/entities/WebsiteShortcut" },
+      "description": "Active remote Quick Access shortcuts readable by browser clients; managed by verified Admins."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/RemoteAppConfig" },
+      "description": "Public app configuration at app_config/public; writable only by verified Admins."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User-owned profile document; strictly owner-read and owner-write with immutable USER role."
+    },
+    "/admin_dashboard/{docId}": {
+      "schema": { "$ref": "#/entities/AdminDashboardStats" },
+      "description": "Server-computed dashboard metrics readable only by verified Admins; written only via Cloud Functions / Admin SDK."
+    },
+    "/admin_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Tamper-proof management activity feed readable only by verified Admins; written only via Cloud Functions / Admin SDK."
+    },
+    "/smart_links/{linkId}": {
+      "schema": { "$ref": "#/entities/SmartLink" },
+      "description": "Smart Link records readable by verified Admins; created/updated/resolved via Cloud Functions."
+    },
+    "/smart_link_stats/{linkId}": {
+      "schema": { "$ref": "#/entities/SmartLinkStats" },
+      "description": "Per-link aggregated metrics readable only by verified Admins; written only via Cloud Functions."
+    },
+    "/campaign_analytics/{campaignId}": {
+      "schema": { "$ref": "#/entities/CampaignAnalyticsSummary" },
+      "description": "Campaign analytics summaries readable only by verified Admins; written only via Cloud Functions."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/PushNotification" },
+      "description": "Notification history and metrics readable by verified Admins; managed via Cloud Functions."
+    },
+    "/notification_campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/NotificationCampaign" },
+      "description": "Notification campaign metadata readable by verified Admins; managed via Cloud Functions."
+    }
+  }
+}

@@ -1,0 +1,286 @@
+package com.example.data.preferences
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.browser.BrowserTab
+import com.example.notifications.NotificationPreferences
+import com.example.notifications.NotificationPreferencesStore
+import com.example.smartlink.SmartLinkStateStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+private val Context.browserDataStore: DataStore<Preferences> by preferencesDataStore(name = "atlas_browser_prefs")
+
+enum class SearchEngine(
+    val displayName: String,
+    val searchUrlTemplate: String,
+    val homeUrl: String
+) {
+    GOOGLE("Google", "https://www.google.com/search?q=%s", "https://www.google.com"),
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q=%s", "https://duckduckgo.com"),
+    BING("Bing", "https://www.bing.com/search?q=%s", "https://www.bing.com"),
+    BRAVE("Brave Search", "https://search.brave.com/search?q=%s", "https://search.brave.com")
+}
+
+enum class ThemeMode(val displayName: String) {
+    SYSTEM("System Default"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
+data class BrowserSettings(
+    val searchEngine: SearchEngine = SearchEngine.GOOGLE,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val javaScriptEnabled: Boolean = true,
+    val blockPopups: Boolean = true,
+    val httpsOnly: Boolean = false,
+    val doNotTrack: Boolean = true,
+    val defaultDesktopMode: Boolean = false,
+    val askLocationPermission: Boolean = true,
+    val askCameraMicPermission: Boolean = true
+)
+
+data class SavedTabsSnapshot(
+    val tabs: List<BrowserTab>,
+    val activeTabId: String?
+)
+
+class BrowserPreferences(private val context: Context) : SmartLinkStateStore, NotificationPreferencesStore {
+    private object Keys {
+        val SEARCH_ENGINE = stringPreferencesKey("search_engine")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val JAVASCRIPT_ENABLED = booleanPreferencesKey("javascript_enabled")
+        val BLOCK_POPUPS = booleanPreferencesKey("block_popups")
+        val HTTPS_ONLY = booleanPreferencesKey("https_only")
+        val DO_NOT_TRACK = booleanPreferencesKey("do_not_track")
+        val DEFAULT_DESKTOP_MODE = booleanPreferencesKey("default_desktop_mode")
+        val ASK_LOCATION_PERMISSION = booleanPreferencesKey("ask_location_permission")
+        val ASK_CAMERA_MIC_PERMISSION = booleanPreferencesKey("ask_camera_mic_permission")
+        val SAVED_TABS_JSON = stringPreferencesKey("saved_tabs_json")
+        val SAVED_ACTIVE_TAB_ID = stringPreferencesKey("saved_active_tab_id")
+        val INSTALL_REFERRER_COMPLETED = booleanPreferencesKey("install_referrer_completed")
+        val INSTALL_REFERRER_ATTEMPTS = intPreferencesKey("install_referrer_attempts")
+        val CONSUMED_DEFERRED_LINK_ID = stringPreferencesKey("consumed_deferred_link_id")
+        val INSTALL_NONCE = stringPreferencesKey("install_nonce")
+        val NOTIF_GENERAL_ENABLED = booleanPreferencesKey("notif_general_enabled")
+        val NOTIF_DISCOVER_ENABLED = booleanPreferencesKey("notif_discover_enabled")
+        val NOTIF_PROMOTIONS_ENABLED = booleanPreferencesKey("notif_promotions_enabled")
+        val FCM_TOKEN_HASH = stringPreferencesKey("fcm_token_hash")
+        val RECENT_NOTIFICATION_IDS = stringPreferencesKey("recent_notification_ids")
+    }
+
+    val settingsFlow: Flow<BrowserSettings> = context.browserDataStore.data.map { prefs ->
+        BrowserSettings(
+            searchEngine = prefs[Keys.SEARCH_ENGINE]?.let { name ->
+                SearchEngine.entries.firstOrNull { it.name == name }
+            } ?: SearchEngine.GOOGLE,
+            themeMode = prefs[Keys.THEME_MODE]?.let { name ->
+                ThemeMode.entries.firstOrNull { it.name == name }
+            } ?: ThemeMode.SYSTEM,
+            javaScriptEnabled = prefs[Keys.JAVASCRIPT_ENABLED] ?: true,
+            blockPopups = prefs[Keys.BLOCK_POPUPS] ?: true,
+            httpsOnly = prefs[Keys.HTTPS_ONLY] ?: false,
+            doNotTrack = prefs[Keys.DO_NOT_TRACK] ?: true,
+            defaultDesktopMode = prefs[Keys.DEFAULT_DESKTOP_MODE] ?: false,
+            askLocationPermission = prefs[Keys.ASK_LOCATION_PERMISSION] ?: true,
+            askCameraMicPermission = prefs[Keys.ASK_CAMERA_MIC_PERMISSION] ?: true
+        )
+    }
+
+    suspend fun saveNormalTabsSnapshot(tabs: List<BrowserTab>, activeTabId: String) {
+        val normalTabs = tabs.filterNot { it.isIncognito }
+        val jsonArray = JSONArray()
+        normalTabs.forEach { tab ->
+            jsonArray.put(
+                JSONObject().apply {
+                    put("id", tab.id)
+                    put("title", tab.title)
+                    put("url", tab.url)
+                    put("isStartPage", tab.isStartPage)
+                    put("isDesktopMode", tab.isDesktopMode)
+                }
+            )
+        }
+        val persistedActiveId = normalTabs.firstOrNull { it.id == activeTabId }?.id
+            ?: normalTabs.lastOrNull()?.id.orEmpty()
+
+        context.browserDataStore.edit { prefs ->
+            prefs[Keys.SAVED_TABS_JSON] = jsonArray.toString()
+            prefs[Keys.SAVED_ACTIVE_TAB_ID] = persistedActiveId
+        }
+    }
+
+    suspend fun loadSavedTabsSnapshot(): SavedTabsSnapshot {
+        val prefs = context.browserDataStore.data.first()
+        val raw = prefs[Keys.SAVED_TABS_JSON].orEmpty()
+        val activeId = prefs[Keys.SAVED_ACTIVE_TAB_ID]
+        if (raw.isBlank()) return SavedTabsSnapshot(emptyList(), null)
+
+        val restored = mutableListOf<BrowserTab>()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val url = obj.optString("url", "")
+                val isStart = obj.optBoolean("isStartPage", url.isBlank())
+                restored.add(
+                    BrowserTab(
+                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        title = obj.optString("title", "Start Page"),
+                        url = url,
+                        isStartPage = isStart,
+                        isIncognito = false,
+                        isDesktopMode = obj.optBoolean("isDesktopMode", false),
+                        isLoading = !isStart && url.isNotBlank()
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            return SavedTabsSnapshot(emptyList(), null)
+        }
+        return SavedTabsSnapshot(restored, activeId)
+    }
+
+    override suspend fun getOrCreateInstallNonce(): String {
+        val existing = context.browserDataStore.data.first()[Keys.INSTALL_NONCE]
+        if (!existing.isNullOrBlank()) return existing
+        val generated = UUID.randomUUID().toString()
+        context.browserDataStore.edit { prefs ->
+            if (prefs[Keys.INSTALL_NONCE].isNullOrBlank()) {
+                prefs[Keys.INSTALL_NONCE] = generated
+            }
+        }
+        return context.browserDataStore.data.first()[Keys.INSTALL_NONCE] ?: generated
+    }
+
+    override suspend fun hasCompletedInstallReferrerCheck(): Boolean {
+        return context.browserDataStore.data.first()[Keys.INSTALL_REFERRER_COMPLETED] ?: false
+    }
+
+    override suspend fun getInstallReferrerAttemptCount(): Int {
+        return context.browserDataStore.data.first()[Keys.INSTALL_REFERRER_ATTEMPTS] ?: 0
+    }
+
+    override suspend fun incrementInstallReferrerAttempt(): Int {
+        var next = 1
+        context.browserDataStore.edit { prefs ->
+            val current = prefs[Keys.INSTALL_REFERRER_ATTEMPTS] ?: 0
+            next = current + 1
+            prefs[Keys.INSTALL_REFERRER_ATTEMPTS] = next
+        }
+        return next
+    }
+
+    override suspend fun markInstallReferrerCompleted(consumedLinkId: String?) {
+        context.browserDataStore.edit { prefs ->
+            prefs[Keys.INSTALL_REFERRER_COMPLETED] = true
+            if (!consumedLinkId.isNullOrBlank()) {
+                prefs[Keys.CONSUMED_DEFERRED_LINK_ID] = consumedLinkId
+            }
+        }
+    }
+
+    override suspend fun getConsumedDeferredLinkId(): String? {
+        return context.browserDataStore.data.first()[Keys.CONSUMED_DEFERRED_LINK_ID]
+    }
+
+    suspend fun setSearchEngine(engine: SearchEngine) {
+        context.browserDataStore.edit { it[Keys.SEARCH_ENGINE] = engine.name }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.browserDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setJavaScriptEnabled(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.JAVASCRIPT_ENABLED] = enabled }
+    }
+
+    suspend fun setBlockPopups(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.BLOCK_POPUPS] = enabled }
+    }
+
+    suspend fun setHttpsOnly(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.HTTPS_ONLY] = enabled }
+    }
+
+    suspend fun setDoNotTrack(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.DO_NOT_TRACK] = enabled }
+    }
+
+    suspend fun setDefaultDesktopMode(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.DEFAULT_DESKTOP_MODE] = enabled }
+    }
+
+    suspend fun setAskLocationPermission(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.ASK_LOCATION_PERMISSION] = enabled }
+    }
+
+    suspend fun setAskCameraMicPermission(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.ASK_CAMERA_MIC_PERMISSION] = enabled }
+    }
+
+    override val notificationPreferencesFlow: Flow<NotificationPreferences> =
+        context.browserDataStore.data.map { prefs ->
+            NotificationPreferences(
+                generalEnabled = prefs[Keys.NOTIF_GENERAL_ENABLED] ?: true,
+                discoverEnabled = prefs[Keys.NOTIF_DISCOVER_ENABLED] ?: true,
+                promotionsEnabled = prefs[Keys.NOTIF_PROMOTIONS_ENABLED] ?: false
+            )
+        }
+
+    override suspend fun getNotificationPreferencesOnce(): NotificationPreferences {
+        return notificationPreferencesFlow.first()
+    }
+
+    override suspend fun setGeneralNotificationsEnabled(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.NOTIF_GENERAL_ENABLED] = enabled }
+    }
+
+    override suspend fun setDiscoverNotificationsEnabled(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.NOTIF_DISCOVER_ENABLED] = enabled }
+    }
+
+    override suspend fun setPromotionalNotificationsEnabled(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.NOTIF_PROMOTIONS_ENABLED] = enabled }
+    }
+
+    override suspend fun getLastSyncedFcmTokenHash(): String? {
+        return context.browserDataStore.data.first()[Keys.FCM_TOKEN_HASH]
+    }
+
+    override suspend fun setLastSyncedFcmTokenHash(tokenHash: String) {
+        context.browserDataStore.edit { it[Keys.FCM_TOKEN_HASH] = tokenHash }
+    }
+
+    override suspend fun getRecentNotificationIds(): Set<String> {
+        val raw = context.browserDataStore.data.first()[Keys.RECENT_NOTIFICATION_IDS].orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split('|').filter { it.isNotBlank() }.toSet()
+    }
+
+    override suspend fun markNotificationIdSeen(notificationId: String) {
+        val clean = notificationId.trim()
+        if (clean.isEmpty()) return
+        context.browserDataStore.edit { prefs ->
+            val current = prefs[Keys.RECENT_NOTIFICATION_IDS]
+                .orEmpty()
+                .split('|')
+                .filter { it.isNotBlank() && it != clean }
+                .toMutableList()
+            current.add(clean)
+            val bounded = if (current.size > 40) current.takeLast(40) else current
+            prefs[Keys.RECENT_NOTIFICATION_IDS] = bounded.joinToString("|")
+        }
+    }
+}
