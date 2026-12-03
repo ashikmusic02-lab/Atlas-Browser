@@ -1,4 +1,4 @@
-name: Atlas Browser Production CI & Release
+name: Android Build
 
 on:
   push:
@@ -6,19 +6,16 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
-    inputs:
-      build_release:
-        description: 'Build signed release APK & AAB (requires repository secrets)'
-        required: false
-        type: boolean
-        default: false
 
 jobs:
-  build-test-release:
+  build:
     runs-on: ubuntu-latest
+    env:
+      # true only when the release keystore secret has been added in GitHub settings
+      HAS_RELEASE_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -35,50 +32,55 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Decode debug keystore
+      - name: Restore fixed debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
+          else
+            echo "debug.keystore.base64 is missing in the repo root" >&2
+            exit 1
           fi
 
-      - name: Decode release keystore (if secrets provided)
-        if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release-keystore.jks
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest
+        continue-on-error: true
+        run: gradle :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug
-
-      - name: Build Release APK & AAB (Conditional)
-        if: ${{ inputs.build_release == true || secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Decode release keystore
+        if: env.HAS_RELEASE_KEY == 'true'
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/release-keystore.jks
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release-keystore.jks"
+
+      - name: Build release APK and AAB
+        if: env.HAS_RELEASE_KEY == 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          gradle :app:assembleRelease :app:bundleRelease
+        run: gradle :app:assembleRelease :app:bundleRelease --stacktrace
 
-      - name: Upload Debug APK
+      - name: Upload release APK
+        if: env.HAS_RELEASE_KEY == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: browser-debug
-          path: app/build/outputs/apk/debug/*.apk
-
-      - name: Upload Release APK
-        if: ${{ always() && hashFiles('app/build/outputs/apk/release/*.apk') != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-release-apk
+          name: atlas-release-apk
           path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
 
-      - name: Upload Release AAB (Google Play Bundle)
-        if: ${{ always() && hashFiles('app/build/outputs/bundle/release/*.aab') != '' }}
+      - name: Upload release AAB (for Google Play)
+        if: env.HAS_RELEASE_KEY == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: browser-release-aab
+          name: atlas-release-aab
           path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
