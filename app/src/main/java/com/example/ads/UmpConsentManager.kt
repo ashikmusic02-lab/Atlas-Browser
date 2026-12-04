@@ -40,12 +40,18 @@ object UmpConsentManager {
                 if (consentInformation.isConsentFormAvailable) {
                     loadAndShowConsentForm(activity, consentInformation, onConsentGathered)
                 } else {
-                    onConsentGathered(consentInformation.canRequestAds())
+                    val canRequest = consentInformation.canRequestAds()
+                    AdMobManager.onConsentResult(activity.applicationContext, canRequest)
+                    onConsentGathered(canRequest)
                 }
             },
             { error ->
-                Log.w(TAG, "Consent info update failed: ${error.message}")
-                onConsentGathered(consentInformation.canRequestAds())
+                if (com.example.BuildConfig.DEBUG) {
+                    Log.d(TAG, "consent_info_update_failed | ${error.message}")
+                }
+                val canRequest = consentInformation.canRequestAds()
+                AdMobManager.onConsentResult(activity.applicationContext, canRequest)
+                onConsentGathered(canRequest)
             }
         )
     }
@@ -56,10 +62,12 @@ object UmpConsentManager {
         onConsentGathered: (canRequestAds: Boolean) -> Unit
     ) {
         UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
-            if (formError != null) {
-                Log.w(TAG, "Consent form error: ${formError.message}")
+            if (formError != null && com.example.BuildConfig.DEBUG) {
+                Log.d(TAG, "consent_form_error | ${formError.message}")
             }
-            onConsentGathered(consentInformation.canRequestAds())
+            val canRequest = consentInformation.canRequestAds()
+            AdMobManager.onConsentResult(activity.applicationContext, canRequest)
+            onConsentGathered(canRequest)
         }
     }
 
@@ -77,10 +85,12 @@ object UmpConsentManager {
         onDismissed: (canRequestAds: Boolean) -> Unit
     ) {
         UserMessagingPlatform.showPrivacyOptionsForm(activity) { formError ->
-            if (formError != null) {
-                Log.w(TAG, "Privacy options form error: ${formError.message}")
+            if (formError != null && com.example.BuildConfig.DEBUG) {
+                Log.d(TAG, "privacy_options_form_error | ${formError.message}")
             }
-            onDismissed(canRequestAds(activity))
+            val canRequest = canRequestAds(activity)
+            AdMobManager.onConsentResult(activity.applicationContext, canRequest)
+            onDismissed(canRequest)
         }
     }
 }

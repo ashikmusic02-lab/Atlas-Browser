@@ -25,7 +25,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.HistoryEntity
+import com.example.ui.components.SiteFavicon
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -203,11 +203,12 @@ fun HistorySheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Public,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
+                                    SiteFavicon(
+                                        title = item.title,
+                                        urlOrHost = item.url,
+                                        size = 38.dp,
+                                        shape = RoundedCornerShape(10.dp),
+                                        iconPadding = 6.dp
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),

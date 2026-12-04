@@ -1,10 +1,12 @@
 package com.example.ui.components
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -26,16 +28,20 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
@@ -63,9 +69,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -87,6 +97,7 @@ import com.example.ui.theme.IncognitoSurfaceElevated
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SecureGreen
 import com.example.ui.theme.WarningAmber
+import kotlinx.coroutines.delay
 
 @Composable
 fun BrowserTopBar(
@@ -99,6 +110,8 @@ fun BrowserTopBar(
     onDraftChanged: (String) -> Unit,
     onSubmitInput: (String) -> Unit,
     onReloadOrStop: () -> Unit,
+    onGoBack: () -> Unit,
+    onGoForward: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
     onNewTab: (Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
@@ -106,10 +119,15 @@ fun BrowserTopBar(
     onOpenFindInPage: () -> Unit,
     onShareUrl: () -> Unit,
     onOpenHistory: () -> Unit,
-    onGoHome: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val clipboardManager = LocalClipboardManager.current
     val focusRequester = remember { FocusRequester() }
     var isFocused by remember { mutableStateOf(false) }
     var textValue by remember(activeTab.id, activeTab.url, activeTab.isStartPage) {
@@ -125,9 +143,24 @@ fun BrowserTopBar(
         }
     }
 
+    // Re-apply full selection shortly after focus gain so pointer-up never collapses selection
+    LaunchedEffect(isFocused) {
+        if (isFocused) {
+            val initial = if (activeTab.isStartPage) "" else activeTab.url
+            textValue = TextFieldValue(
+                text = initial,
+                selection = TextRange(0, initial.length)
+            )
+            delay(30)
+            if (isFocused && textValue.text.isNotEmpty()) {
+                textValue = textValue.copy(selection = TextRange(0, textValue.text.length))
+            }
+        }
+    }
+
     val isIncognito = activeTab.isIncognito
     val containerBg = if (isIncognito) IncognitoSurface else MaterialTheme.colorScheme.surface
-    val pillBg = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surfaceVariant
+    val pillBg = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerHigh
     val primaryTextColor = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
     val mutedTextColor = if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -140,16 +173,16 @@ fun BrowserTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            // Omnibox Pill
+            // Chrome-style Pill Address Bar
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
-                shape = RoundedCornerShape(24.dp),
+                    .height(46.dp),
+                shape = RoundedCornerShape(23.dp),
                 color = pillBg,
                 border = BorderStroke(
                     width = if (isFocused) 1.5.dp else 1.dp,
@@ -157,7 +190,7 @@ fun BrowserTopBar(
                         isFocused && isIncognito -> IncognitoAccent
                         isFocused -> MaterialTheme.colorScheme.primary
                         isIncognito -> IncognitoAccent.copy(alpha = 0.25f)
-                        else -> MaterialTheme.colorScheme.outlineVariant
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
                     }
                 )
             ) {
@@ -167,7 +200,6 @@ fun BrowserTopBar(
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Security / Incognito / Search Icon
                     when {
                         isIncognito && activeTab.isStartPage -> {
                             Icon(
@@ -190,7 +222,7 @@ fun BrowserTopBar(
                                 imageVector = Icons.Default.Lock,
                                 contentDescription = "Secure HTTPS connection",
                                 tint = SecureGreen,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                         else -> {
@@ -198,7 +230,7 @@ fun BrowserTopBar(
                                 imageVector = Icons.Default.WarningAmber,
                                 contentDescription = "Unencrypted HTTP connection",
                                 tint = WarningAmber,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -304,7 +336,7 @@ fun BrowserTopBar(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                    } else if (!activeTab.isStartPage) {
+                    } else if (!activeTab.isStartPage && !isFocused) {
                         IconButton(
                             onClick = onReloadOrStop,
                             modifier = Modifier
@@ -322,37 +354,58 @@ fun BrowserTopBar(
                 }
             }
 
+            // Chrome "+" New Tab Button
+            IconButton(
+                onClick = {
+                    isFocused = false
+                    focusManager.clearFocus()
+                    onNewTab(false)
+                },
+                modifier = Modifier.testTag("top_new_tab_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "New tab",
+                    tint = primaryTextColor
+                )
+            }
+
             // Tab Count Switcher Button
             Box(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onOpenTabSwitcher)
+                    .clickable(onClick = {
+                        isFocused = false
+                        focusManager.clearFocus()
+                        onOpenTabSwitcher()
+                    })
                     .testTag("tab_switcher_button")
                     .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(24.dp)
                         .border(
                             width = 2.dp,
-                            color = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.onSurface,
-                            shape = RoundedCornerShape(8.dp)
+                            color = if (isIncognito) IncognitoAccent else primaryTextColor,
+                            shape = RoundedCornerShape(7.dp)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (tabCount > 99) "99+" else tabCount.toString(),
+                        text = if (tabCount > 99) "99" else tabCount.toString(),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp
                         ),
-                        color = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.onSurface
+                        color = if (isIncognito) IncognitoAccent else primaryTextColor
                     )
                 }
             }
 
-            // Browser Menu Button
+            // Chrome-Style 3-Dot Overflow Menu
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
@@ -369,84 +422,169 @@ fun BrowserTopBar(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
+                    // Top Quick Action Icon Row: Back, Forward, Refresh, Bookmark, Share
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val onWebPage = !activeTab.isStartPage
+                        IconButton(
+                            onClick = {
+                                menuExpanded = false
+                                onGoBack()
+                            },
+                            enabled = onWebPage,
+                            modifier = Modifier.testTag("menu_action_back")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                menuExpanded = false
+                                onGoForward()
+                            },
+                            enabled = onWebPage && activeTab.canGoForward,
+                            modifier = Modifier.testTag("menu_action_forward")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Forward"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                menuExpanded = false
+                                onReloadOrStop()
+                            },
+                            enabled = onWebPage,
+                            modifier = Modifier.testTag("menu_action_refresh")
+                        ) {
+                            Icon(
+                                imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                                contentDescription = if (activeTab.isLoading) "Stop" else "Refresh"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                menuExpanded = false
+                                onToggleBookmark()
+                            },
+                            enabled = onWebPage,
+                            modifier = Modifier.testTag("menu_action_bookmark")
+                        ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
+                                tint = if (isBookmarked) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                menuExpanded = false
+                                onShareUrl()
+                            },
+                            enabled = onWebPage,
+                            modifier = Modifier.testTag("menu_action_share")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share"
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
                     DropdownMenuItem(
-                        text = { Text("New Tab") },
+                        text = { Text("New tab") },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
                             onNewTab(false)
-                        }
+                        },
+                        modifier = Modifier.testTag("menu_item_new_tab")
                     )
                     DropdownMenuItem(
-                        text = { Text("New Incognito Tab") },
+                        text = { Text("New incognito tab") },
                         leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
                             onNewTab(true)
-                        }
+                        },
+                        modifier = Modifier.testTag("menu_item_incognito_tab")
                     )
-                    if (!activeTab.isStartPage) {
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text(if (isBookmarked) "Remove Bookmark" else "Bookmark Page") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleBookmark()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Desktop Site") },
-                            leadingIcon = { Icon(Icons.Default.Computer, contentDescription = null) },
-                            trailingIcon = {
-                                Checkbox(
-                                    checked = activeTab.isDesktopMode,
-                                    onCheckedChange = null
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleDesktopMode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Find in Page") },
-                            leadingIcon = { Icon(Icons.Default.FindInPage, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onOpenFindInPage()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share Link") },
-                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onShareUrl()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Start Page") },
-                            leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onGoHome()
-                            }
-                        )
-                    }
-                    HorizontalDivider()
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                     DropdownMenuItem(
                         text = { Text("History") },
                         leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
                             onOpenHistory()
-                        }
+                        },
+                        modifier = Modifier.testTag("menu_item_history")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Downloads") },
+                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenDownloads()
+                        },
+                        modifier = Modifier.testTag("menu_item_downloads")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Bookmarks") },
+                        leadingIcon = { Icon(Icons.Default.Bookmarks, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenBookmarks()
+                        },
+                        modifier = Modifier.testTag("menu_item_bookmarks")
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    DropdownMenuItem(
+                        text = { Text("Desktop site") },
+                        leadingIcon = { Icon(Icons.Default.Computer, contentDescription = null) },
+                        trailingIcon = {
+                            Checkbox(
+                                checked = activeTab.isDesktopMode,
+                                onCheckedChange = null
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleDesktopMode()
+                        },
+                        modifier = Modifier.testTag("menu_item_desktop_site")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Find in page") },
+                        leadingIcon = { Icon(Icons.Default.FindInPage, contentDescription = null) },
+                        enabled = !activeTab.isStartPage,
+                        onClick = {
+                            menuExpanded = false
+                            onOpenFindInPage()
+                        },
+                        modifier = Modifier.testTag("menu_item_find_in_page")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Settings") },
+                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenSettings()
+                        },
+                        modifier = Modifier.testTag("menu_item_settings")
                     )
                 }
             }
@@ -469,81 +607,152 @@ fun BrowserTopBar(
             )
         }
 
-        // Autocomplete Suggestions
-        AnimatedVisibility(visible = isFocused && textValue.text.isNotBlank()) {
+        // Focused Address Bar Actions (Copy, Share, Paste & Go) + Autocomplete Suggestions
+        AnimatedVisibility(visible = isFocused) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = containerBg,
                 tonalElevation = 4.dp
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // Direct search suggestion
+                    val clipboardText = clipboardManager.getText()?.text?.trim().orEmpty()
+                    val activeText = textValue.text.trim()
+                    val urlForCopyOrShare = if (activeText.isNotEmpty()) activeText else activeTab.url
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                val q = textValue.text.trim()
-                                onSubmitInput(q)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OmniboxActionPill(
+                            label = "Copy",
+                            icon = Icons.Default.ContentCopy,
+                            enabled = urlForCopyOrShare.isNotBlank(),
+                            isIncognito = isIncognito,
+                            onClick = {
+                                if (urlForCopyOrShare.isNotBlank()) {
+                                    clipboardManager.setText(AnnotatedString(urlForCopyOrShare))
+                                    onShowMessage("Link copied")
+                                }
+                            },
+                            modifier = Modifier.testTag("omnibox_action_copy")
+                        )
+
+                        OmniboxActionPill(
+                            label = "Share",
+                            icon = Icons.Default.Share,
+                            enabled = urlForCopyOrShare.isNotBlank(),
+                            isIncognito = isIncognito,
+                            onClick = {
                                 isFocused = false
                                 focusManager.clearFocus()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                                if (!activeTab.isStartPage && urlForCopyOrShare == activeTab.url) {
+                                    onShareUrl()
+                                } else if (urlForCopyOrShare.isNotBlank()) {
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, urlForCopyOrShare)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Share link"))
+                                }
+                            },
+                            modifier = Modifier.testTag("omnibox_action_share")
                         )
-                        Text(
-                            text = "Search ${searchEngine.displayName} for \"${textValue.text.trim()}\"",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = primaryTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+
+                        OmniboxActionPill(
+                            label = "Paste & Go",
+                            icon = Icons.Default.ContentPaste,
+                            enabled = clipboardText.isNotBlank(),
+                            isIncognito = isIncognito,
+                            onClick = {
+                                if (clipboardText.isNotBlank()) {
+                                    onSubmitInput(clipboardText)
+                                    isFocused = false
+                                    focusManager.clearFocus()
+                                } else {
+                                    onShowMessage("Clipboard is empty")
+                                }
+                            },
+                            modifier = Modifier.testTag("omnibox_action_paste_go")
                         )
                     }
 
-                    suggestions.forEach { suggestion ->
+                    if (textValue.text.isNotBlank()) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                         )
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onSubmitInput(suggestion.url)
+                                    val q = textValue.text.trim()
+                                    onSubmitInput(q)
                                     isFocused = false
                                     focusManager.clearFocus()
                                 }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Icon(
-                                imageVector = if (suggestion.isBookmark) Icons.Default.Bookmark else Icons.Default.Public,
+                                imageVector = Icons.Default.Search,
                                 contentDescription = null,
-                                tint = if (suggestion.isBookmark) MaterialTheme.colorScheme.primary else mutedTextColor,
-                                modifier = Modifier.size(18.dp)
+                                tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = suggestion.title,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = primaryTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Text(
+                                text = "Search ${searchEngine.displayName} for \"${textValue.text.trim()}\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = primaryTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        suggestions.forEach { suggestion ->
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSubmitInput(suggestion.url)
+                                        isFocused = false
+                                        focusManager.clearFocus()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (suggestion.isBookmark) Icons.Default.Bookmark else Icons.Default.Public,
+                                    contentDescription = null,
+                                    tint = if (suggestion.isBookmark) MaterialTheme.colorScheme.primary else mutedTextColor,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                Text(
-                                    text = suggestion.url,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = mutedTextColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = suggestion.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = primaryTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = suggestion.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = mutedTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -554,92 +763,52 @@ fun BrowserTopBar(
 }
 
 @Composable
-fun WebPageControlBar(
-    activeTab: BrowserTab,
-    isBookmarked: Boolean,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
-    onHome: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onShare: () -> Unit,
+private fun OmniboxActionPill(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    isIncognito: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isIncognito = activeTab.isIncognito
-    val bg = if (isIncognito) IncognitoSurface else MaterialTheme.colorScheme.surface
-    val fg = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
-    val disabledFg = fg.copy(alpha = 0.3f)
+    val bgColor = when {
+        !enabled -> if (isIncognito) IncognitoSurfaceElevated.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        isIncognito -> IncognitoSurfaceElevated
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val fgColor = when {
+        !enabled -> (if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.45f)
+        isIncognito -> IncognitoOnSurface
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = bg,
-        tonalElevation = 2.dp
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(20.dp),
+        color = bgColor,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isIncognito) IncognitoAccent.copy(alpha = 0.25f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        ),
+        modifier = modifier.minimumInteractiveComponentSize()
     ) {
-        Column {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = if (isIncognito) IncognitoAccent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.outlineVariant
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(16.dp)
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("web_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = fg
-                    )
-                }
-                IconButton(
-                    onClick = onForward,
-                    enabled = activeTab.canGoForward,
-                    modifier = Modifier.testTag("web_forward_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = "Forward",
-                        tint = if (activeTab.canGoForward) fg else disabledFg
-                    )
-                }
-                IconButton(
-                    onClick = onHome,
-                    modifier = Modifier.testTag("web_home_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = "Start Page",
-                        tint = fg
-                    )
-                }
-                IconButton(
-                    onClick = onToggleBookmark,
-                    modifier = Modifier.testTag("web_bookmark_button")
-                ) {
-                    Icon(
-                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                        contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark page",
-                        tint = if (isBookmarked) {
-                            if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary
-                        } else fg
-                    )
-                }
-                IconButton(
-                    onClick = onShare,
-                    modifier = Modifier.testTag("web_share_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Share URL",
-                        tint = fg
-                    )
-                }
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = fgColor
+            )
         }
     }
 }

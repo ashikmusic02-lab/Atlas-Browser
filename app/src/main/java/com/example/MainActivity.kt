@@ -23,12 +23,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NotificationChannelManager.ensureChannelsCreated(this)
-        com.example.ads.AdMobManager.initialize(this)
-        com.example.ads.UmpConsentManager.requestConsent(this) { canRequestAds ->
-            if (canRequestAds) {
-                com.example.ads.AdMobManager.preloadInterstitial(this)
-            }
-        }
+        com.example.ads.AdMobManager.registerAppLifecycle(application)
+        com.example.ads.UmpConsentManager.requestConsent(this) { _ -> }
         handleIncomingIntent(intent)
         setContent {
             AtlasBrowserApp(viewModel = viewModel)
@@ -38,6 +34,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ForegroundNotificationBus.setAppInForeground(true)
+        com.example.ads.AdMobManager.onAppResumed(this)
         viewModel.refreshNotificationPermissionState()
         viewModel.onActivityResume()
     }

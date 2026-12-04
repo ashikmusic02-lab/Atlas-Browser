@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -22,9 +23,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.example.data.preferences.BrowserSettings
+import kotlin.math.roundToInt
 
 interface WebViewCallbacks {
     fun onPageStarted(tabId: String, url: String)
+    fun onUserLinkNavigation(tabId: String, url: String)
     fun onPageFinished(tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean)
     fun onProgressChanged(tabId: String, progress: Int, title: String?)
     fun onReceivedError(tabId: String, failingUrl: String, description: String)
@@ -44,10 +47,11 @@ interface WebViewCallbacks {
 class WebViewPool(private val appContext: Context) {
 
     private val webViews = mutableMapOf<String, WebView>()
+    private val lastDesktopModeByTab = mutableMapOf<String, Boolean>()
 
     companion object {
         private const val DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val SAFE_EXTERNAL_SCHEMES = setOf("tel", "mailto", "sms", "geo")
     }
 
@@ -99,18 +103,30 @@ class WebViewPool(private val appContext: Context) {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase() ?: return false
 
+                    val isUserMainFrameNav = (scheme == "http" || scheme == "https") &&
+                        request.isForMainFrame &&
+                        request.hasGesture() &&
+                        !request.isRedirect
+
                     if (scheme == "http" && request.isForMainFrame && callbacks.isHttpsOnlyEnabled()) {
                         val upgraded = "https://" + uri.toString().removePrefix("http://").removePrefix("HTTP://")
+                        if (isUserMainFrameNav) {
+                            callbacks.onUserLinkNavigation(tab.id, upgraded)
+                        }
                         view?.loadUrl(upgraded)
                         return true
                     }
 
                     if (scheme == "http" || scheme == "https") {
+                        if (isUserMainFrameNav) {
+                            callbacks.onUserLinkNavigation(tab.id, uri.toString())
+                        }
                         return false
                     }
 
                     if (scheme in SAFE_EXTERNAL_SCHEMES) {
                         try {
+                            com.example.ads.AdMobManager.suppressNextAppOpen("external_scheme")
                             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
@@ -122,6 +138,7 @@ class WebViewPool(private val appContext: Context) {
 
                     if (scheme == "intent") {
                         try {
+                            com.example.ads.AdMobManager.suppressNextAppOpen("intent_scheme")
                             val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
                                 component = null
                                 selector = null
@@ -231,15 +248,25 @@ class WebViewPool(private val appContext: Context) {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun applySettings(webView: WebView, tab: BrowserTab, settings: BrowserSettings) {
+        val desktopChanged = lastDesktopModeByTab[tab.id] != tab.isDesktopMode
+        lastDesktopModeByTab[tab.id] = tab.isDesktopMode
+
         webView.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
             domStorageEnabled = !tab.isIncognito
             javaScriptCanOpenWindowsAutomatically = !settings.blockPopups
             setSupportMultipleWindows(false)
+            setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
             useWideViewPort = true
             loadWithOverviewMode = true
+            textZoom = 100
+            layoutAlgorithm = if (tab.isDesktopMode) {
+                WebSettings.LayoutAlgorithm.NORMAL
+            } else {
+                WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
+            }
             allowFileAccess = false
             allowContentAccess = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -253,6 +280,11 @@ class WebViewPool(private val appContext: Context) {
             userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else null
             cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
         }
+
+        if (desktopChanged) {
+            webView.setInitialScale(0)
+        }
+
         CookieManager.getInstance().setAcceptCookie(!tab.isIncognito)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
     }
@@ -268,6 +300,24 @@ class WebViewPool(private val appContext: Context) {
     }
 
     fun getWebView(tabId: String): WebView? = webViews[tabId]
+
+    fun captureTabPreview(tabId: String, targetWidthPx: Int = 360): Bitmap? {
+        val wv = webViews[tabId] ?: return null
+        val vw = wv.width
+        val vh = wv.height
+        if (vw <= 0 || vh <= 0) return null
+        return runCatching {
+            val ratio = (vh.toFloat() / vw.toFloat()).coerceIn(0.6f, 1.5f)
+            val outW = targetWidthPx.coerceAtLeast(160)
+            val outH = (outW * ratio).roundToInt().coerceAtLeast(120)
+            val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bitmap)
+            val scale = outW.toFloat() / vw.toFloat()
+            canvas.scale(scale, scale)
+            wv.draw(canvas)
+            bitmap
+        }.getOrNull()
+    }
 
     fun pauseInactiveTabs(activeTabId: String) {
         webViews.forEach { (id, wv) ->
@@ -288,6 +338,7 @@ class WebViewPool(private val appContext: Context) {
     }
 
     fun removeTab(tabId: String, wasIncognito: Boolean, hasRemainingIncognito: Boolean) {
+        lastDesktopModeByTab.remove(tabId)
         webViews.remove(tabId)?.let { wv ->
             destroyWebViewSafely(wv, clearData = wasIncognito)
         }
@@ -367,6 +418,7 @@ class WebViewPool(private val appContext: Context) {
     }
 
     fun destroyAll() {
+        lastDesktopModeByTab.clear()
         webViews.values.forEach { wv ->
             destroyWebViewSafely(wv, clearData = false)
         }

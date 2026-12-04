@@ -127,6 +127,18 @@ class BrowserRepository(
     suspend fun setAskLocationPermission(enabled: Boolean) = preferences.setAskLocationPermission(enabled)
     suspend fun setAskCameraMicPermission(enabled: Boolean) = preferences.setAskCameraMicPermission(enabled)
 
+    suspend fun loadOrInitAdState(nowMs: Long = System.currentTimeMillis()) =
+        preferences.loadOrInitAdState(nowMs)
+
+    suspend fun saveInterstitialCounterState(pageOpenCount: Int, due: Boolean) =
+        preferences.saveInterstitialCounterState(pageOpenCount, due)
+
+    suspend fun incrementSponsoredTapCount(): Int =
+        preferences.incrementSponsoredTapCount()
+
+    suspend fun recordFullScreenAdShown(nowMs: Long, isAppOpen: Boolean) =
+        preferences.recordFullScreenAdShown(nowMs, isAppOpen)
+
     val smartLinkStateStore: com.example.smartlink.SmartLinkStateStore
         get() = preferences
 

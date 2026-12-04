@@ -23,7 +23,9 @@ object AdminSyncPolicy {
             ?.take(240)
         return config.copy(
             maxHomeShortcuts = config.maxHomeShortcuts.coerceIn(1L, 16L),
-            announcementBanner = safeBanner
+            announcementBanner = safeBanner,
+            interstitialFrequency = config.interstitialFrequency.coerceAtLeast(1L),
+            minimumInterstitialInterval = config.minimumInterstitialInterval.coerceAtLeast(0L)
         )
     }
 

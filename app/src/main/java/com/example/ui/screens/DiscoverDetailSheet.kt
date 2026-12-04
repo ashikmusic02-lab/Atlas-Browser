@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,6 +16,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -22,11 +30,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AddBox
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WorkOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,89 +55,228 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
+import coil.request.ImageRequest
 import com.example.browser.UrlClassifier
+import com.example.data.repository.DiscoverCategory
 import com.example.data.repository.DiscoverItem
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
+fun rememberShimmerBrush(): Brush {
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val translateAnim by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1200f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmerOffset"
+    )
+    val baseColor = MaterialTheme.colorScheme.surfaceVariant
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    return Brush.linearGradient(
+        colors = listOf(baseColor, highlightColor, baseColor),
+        start = Offset(translateAnim - 300f, 0f),
+        end = Offset(translateAnim, 300f)
+    )
+}
+
+data class CategoryVisualStyle(
+    val startColor: Color,
+    val endColor: Color,
+    val icon: ImageVector
+)
+
+fun discoverCategoryVisualStyle(category: DiscoverCategory): CategoryVisualStyle {
+    return when (category.id.lowercase()) {
+        "tech", "technology", "ai" -> CategoryVisualStyle(
+            startColor = Color(0xFF1D4ED8),
+            endColor = Color(0xFF0F766E),
+            icon = Icons.Default.Memory
+        )
+        "science" -> CategoryVisualStyle(
+            startColor = Color(0xFF0369A1),
+            endColor = Color(0xFF4338CA),
+            icon = Icons.Default.Science
+        )
+        "news", "world" -> CategoryVisualStyle(
+            startColor = Color(0xFF1E3A8A),
+            endColor = Color(0xFF0284C7),
+            icon = Icons.Default.Newspaper
+        )
+        "business", "finance" -> CategoryVisualStyle(
+            startColor = Color(0xFF065F46),
+            endColor = Color(0xFF0F766E),
+            icon = Icons.Default.AccountBalance
+        )
+        "entertainment", "media", "culture" -> CategoryVisualStyle(
+            startColor = Color(0xFF7E22CE),
+            endColor = Color(0xFFBE185D),
+            icon = Icons.Default.Movie
+        )
+        "sports" -> CategoryVisualStyle(
+            startColor = Color(0xFFB45309),
+            endColor = Color(0xFFDC2626),
+            icon = Icons.Default.SportsSoccer
+        )
+        "productivity", "tools" -> CategoryVisualStyle(
+            startColor = Color(0xFF334155),
+            endColor = Color(0xFF1D4ED8),
+            icon = Icons.Default.WorkOutline
+        )
+        "learning", "education", "guides" -> CategoryVisualStyle(
+            startColor = Color(0xFF0F766E),
+            endColor = Color(0xFF0284C7),
+            icon = Icons.Default.AutoStories
+        )
+        else -> CategoryVisualStyle(
+            startColor = Color(0xFF1E40AF),
+            endColor = Color(0xFF0E7490),
+            icon = Icons.Default.Explore
+        )
+    }
+}
+
+@Composable
 fun DiscoverThumbnail(
     item: DiscoverItem,
-    height: Dp,
-    shape: Shape,
-    showEditorialFallback: Boolean = false,
+    height: Dp? = null,
+    shape: Shape = RoundedCornerShape(16.dp),
+    showEditorialFallback: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val fallbackPainter = item.localArtworkRes?.let { painterResource(id = it) }
-    when {
-        !item.thumbnailUrl.isNullOrBlank() -> {
-            AsyncImage(
-                model = item.thumbnailUrl,
-                contentDescription = item.title,
-                placeholder = fallbackPainter,
-                error = fallbackPainter,
-                contentScale = ContentScale.Crop,
-                modifier = modifier
-                    .fillMaxWidth()
-                    .height(height)
-                    .clip(shape)
-            )
+    val context = LocalContext.current
+    val sizeModifier = if (height != null) {
+        modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(shape)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(shape)
+    }
+
+    val remoteUrl = item.thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+
+    if (remoteUrl != null) {
+        val imageRequest = remember(context, remoteUrl) {
+            ImageRequest.Builder(context)
+                .data(remoteUrl)
+                .crossfade(true)
+                .build()
         }
-        fallbackPainter != null -> {
-            Image(
-                painter = fallbackPainter,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = modifier
-                    .fillMaxWidth()
-                    .height(height)
-                    .clip(shape)
-            )
-        }
-        showEditorialFallback -> {
-            Box(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .height(height)
-                    .clip(shape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primaryContainer,
-                                MaterialTheme.colorScheme.secondaryContainer
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
+        SubcomposeAsyncImage(
+            model = imageRequest,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = sizeModifier,
+            loading = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(rememberShimmerBrush())
+                )
+            },
+            error = {
+                DiscoverThumbnailFallback(
+                    item = item,
+                    showEditorialFallback = showEditorialFallback,
+                    modifier = Modifier.fillMaxSize()
+                )
+            },
+            success = {
+                SubcomposeAsyncImageContent(
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+        )
+    } else {
+        DiscoverThumbnailFallback(
+            item = item,
+            showEditorialFallback = showEditorialFallback,
+            modifier = sizeModifier
+        )
+    }
+}
+
+@Composable
+private fun DiscoverThumbnailFallback(
+    item: DiscoverItem,
+    showEditorialFallback: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val localRes = item.localArtworkRes
+    if (localRes != null) {
+        Image(
+            painter = painterResource(id = localRes),
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+        return
+    }
+
+    if (!showEditorialFallback) {
+        Spacer(modifier = modifier)
+        return
+    }
+
+    val style = remember(item.category) { discoverCategoryVisualStyle(item.category) }
+    Box(
+        modifier = modifier.background(
+            Brush.linearGradient(colors = listOf(style.startColor, style.endColor))
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White.copy(alpha = 0.18f),
+                modifier = Modifier.size(48.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Default.Language,
+                        imageVector = style.icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(32.dp)
-                    )
-                    Text(
-                        text = item.sourceName,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }
+            Text(
+                text = item.sourceName,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White.copy(alpha = 0.94f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -173,8 +329,8 @@ fun DiscoverDetailSheet(
 
             DiscoverThumbnail(
                 item = item,
-                height = 190.dp,
-                shape = RoundedCornerShape(18.dp),
+                height = null,
+                shape = RoundedCornerShape(16.dp),
                 showEditorialFallback = true
             )
 

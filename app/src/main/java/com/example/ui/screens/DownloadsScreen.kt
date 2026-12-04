@@ -97,6 +97,7 @@ fun DownloadsScreen(
                     OutlinedButton(
                         onClick = {
                             try {
+                                com.example.ads.AdMobManager.suppressNextAppOpen("view_downloads")
                                 context.startActivity(
                                     Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                                 )
@@ -168,6 +169,7 @@ fun DownloadsScreen(
 
                                 if (contentUri != null) {
                                     try {
+                                        com.example.ads.AdMobManager.suppressNextAppOpen("open_downloaded_file")
                                         val intent = Intent(Intent.ACTION_VIEW).apply {
                                             setDataAndType(contentUri, item.mimeType)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -175,6 +177,7 @@ fun DownloadsScreen(
                                         context.startActivity(intent)
                                     } catch (_: Exception) {
                                         try {
+                                            com.example.ads.AdMobManager.suppressNextAppOpen("view_downloads_fallback")
                                             context.startActivity(
                                                 Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                                             )
@@ -183,6 +186,7 @@ fun DownloadsScreen(
                                     }
                                 } else {
                                     try {
+                                        com.example.ads.AdMobManager.suppressNextAppOpen("view_downloads")
                                         context.startActivity(
                                             Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                                         )

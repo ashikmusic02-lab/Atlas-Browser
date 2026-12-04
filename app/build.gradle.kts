@@ -22,11 +22,13 @@ android {
   val testAdMobBannerId = "ca-app-pub-3940256099942544/6300978111"
   val testAdMobInterstitialId = "ca-app-pub-3940256099942544/1033173712"
   val testAdMobRewardedId = "ca-app-pub-3940256099942544/5224354917"
+  val testAdMobAppOpenId = "ca-app-pub-3940256099942544/9257395921"
 
   val admobAppIdProp = providers.gradleProperty("ADMOB_APP_ID").orNull?.trim()?.takeIf { it.isNotEmpty() }
   val admobBannerIdProp = providers.gradleProperty("ADMOB_BANNER_ID").orNull?.trim()?.takeIf { it.isNotEmpty() }
   val admobInterstitialIdProp = providers.gradleProperty("ADMOB_INTERSTITIAL_ID").orNull?.trim()?.takeIf { it.isNotEmpty() }
   val admobRewardedIdProp = providers.gradleProperty("ADMOB_REWARDED_ID").orNull?.trim()?.takeIf { it.isNotEmpty() }
+  val admobAppOpenIdProp = providers.gradleProperty("ADMOB_APP_OPEN_ID").orNull?.trim()?.takeIf { it.isNotEmpty() }
 
   defaultConfig {
     applicationId = "com.farhadvarietiesstore.browser"
@@ -67,6 +69,7 @@ android {
       buildConfigField("String", "ADMOB_BANNER_ID", "\"${admobBannerIdProp ?: testAdMobBannerId}\"")
       buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"${admobInterstitialIdProp ?: testAdMobInterstitialId}\"")
       buildConfigField("String", "ADMOB_REWARDED_ID", "\"${admobRewardedIdProp ?: testAdMobRewardedId}\"")
+      buildConfigField("String", "ADMOB_APP_OPEN_ID", "\"${admobAppOpenIdProp ?: testAdMobAppOpenId}\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
@@ -76,6 +79,7 @@ android {
       buildConfigField("String", "ADMOB_BANNER_ID", "\"$testAdMobBannerId\"")
       buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"$testAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_REWARDED_ID", "\"$testAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_APP_OPEN_ID", "\"$testAdMobAppOpenId\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -107,6 +111,7 @@ secrets {
   ignoreList.add("ADMOB_BANNER_ID")
   ignoreList.add("ADMOB_INTERSTITIAL_ID")
   ignoreList.add("ADMOB_REWARDED_ID")
+  ignoreList.add("ADMOB_APP_OPEN_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

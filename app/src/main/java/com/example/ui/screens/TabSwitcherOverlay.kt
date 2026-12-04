@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -31,22 +34,33 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.browser.BrowserTab
 import com.example.browser.UrlClassifier
+import com.example.ui.components.SiteFavicon
 import com.example.ui.theme.IncognitoAccent
 import com.example.ui.theme.IncognitoMuted
 import com.example.ui.theme.IncognitoOnSurface
@@ -57,48 +71,119 @@ import com.example.ui.theme.IncognitoSurfaceElevated
 fun TabSwitcherOverlay(
     tabs: List<BrowserTab>,
     activeTabId: String,
+    tabPreviews: Map<String, Bitmap>,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
-    onCloseAllTabs: () -> Unit,
+    onCloseAllTabs: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
+
+    val activeTab = remember(tabs, activeTabId) { tabs.firstOrNull { it.id == activeTabId } }
+    var showingIncognito by remember(activeTabId) {
+        mutableStateOf(activeTab?.isIncognito ?: false)
+    }
+
+    val normalTabs = remember(tabs) { tabs.filterNot { it.isIncognito } }
+    val incognitoTabs = remember(tabs) { tabs.filter { it.isIncognito } }
+    val displayedTabs = if (showingIncognito) incognitoTabs else normalTabs
+
+    val surfaceColor = if (showingIncognito) IncognitoSurface else MaterialTheme.colorScheme.background
+    val headerTextColor = if (showingIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onBackground
 
     Surface(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding(),
-        color = MaterialTheme.colorScheme.background
+        color = surfaceColor
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header
+            // Top Controls: Back, Normal/Incognito Toggle, + New Tab
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column {
-                    Text(
-                        text = "Tabs",
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = "${tabs.size} open tab${if (tabs.size == 1) "" else "s"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("close_tab_switcher_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Return to current tab",
+                        tint = headerTextColor
                     )
                 }
 
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier.weight(1f)
+                ) {
+                    SegmentedButton(
+                        selected = !showingIncognito,
+                        onClick = { showingIncognito = false },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("tab_group_normal")
+                    ) {
+                        Text(
+                            text = "Tabs (${normalTabs.size})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    SegmentedButton(
+                        selected = showingIncognito,
+                        onClick = { showingIncognito = true },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("tab_group_incognito")
+                    ) {
+                        Text(
+                            text = "Incognito (${incognitoTabs.size})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { onNewTab(showingIncognito) },
+                    modifier = Modifier.testTag("new_tab_switcher_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = if (showingIncognito) "New incognito tab" else "New tab",
+                        tint = headerTextColor
+                    )
+                }
+            }
+
+            if (displayedTabs.isNotEmpty()) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.End
                 ) {
                     TextButton(
-                        onClick = onCloseAllTabs,
+                        onClick = { onCloseAllTabs(showingIncognito) },
                         modifier = Modifier.testTag("close_all_tabs_button")
                     ) {
                         Icon(
@@ -107,167 +192,59 @@ fun TabSwitcherOverlay(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Close all")
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("close_tab_switcher_button")
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close tab switcher")
+                        Text(if (showingIncognito) "Close incognito tabs" else "Close all tabs")
                     }
                 }
             }
 
-            // Tab Grid
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 165.dp),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                items(tabs, key = { it.id }) { tab ->
-                    val isSelected = tab.id == activeTabId
-                    val isIncognito = tab.isIncognito
-                    val cardBg = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surface
-                    val titleColor = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
-                    val subtitleColor = if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant
-
-                    Card(
-                        onClick = { onSelectTab(tab.id) },
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = cardBg),
-                        border = BorderStroke(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = when {
-                                isSelected && isIncognito -> IncognitoAccent
-                                isSelected -> MaterialTheme.colorScheme.primary
-                                isIncognito -> IncognitoAccent.copy(alpha = 0.25f)
-                                else -> MaterialTheme.colorScheme.outlineVariant
-                            }
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(152.dp)
-                            .testTag("tab_card_${tab.id}")
+            if (displayedTabs.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = if (showingIncognito) {
+                            IncognitoSurfaceElevated
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.size(76.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = when {
-                                            isIncognito -> Icons.Default.VisibilityOff
-                                            tab.isStartPage -> Icons.Default.Explore
-                                            else -> Icons.Default.Public
-                                        },
-                                        contentDescription = null,
-                                        tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = tab.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = titleColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                IconButton(
-                                    onClick = { onCloseTab(tab.id) },
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .testTag("close_tab_${tab.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Close tab ${tab.title}",
-                                        tint = subtitleColor,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .padding(vertical = 8.dp)
-                                    .background(
-                                        color = if (isIncognito) {
-                                            IncognitoSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                        },
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
-                                    .padding(10.dp),
-                                contentAlignment = Alignment.BottomStart
-                            ) {
-                                Text(
-                                    text = if (tab.isStartPage) {
-                                        if (isIncognito) "Private Start Page" else "Atlas Start Page"
-                                    } else {
-                                        UrlClassifier.extractHost(tab.url).ifBlank { tab.url }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = subtitleColor,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (showingIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
+                                contentDescription = null,
+                                tint = if (showingIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp)
+                            )
                         }
                     }
-                }
-            }
-
-            // Bottom Action Bar
-            Surface(
-                tonalElevation = 3.dp,
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { onNewTab(true) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("new_incognito_tab_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VisibilityOff,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Incognito")
-                    }
-
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = if (showingIncognito) "No Incognito tabs open" else "No normal tabs open",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = headerTextColor
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (showingIncognito) {
+                            "Incognito tabs keep history and cookies private to this session."
+                        } else {
+                            "Open a new tab to start browsing."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (showingIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(18.dp))
                     Button(
-                        onClick = { onNewTab(false) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("new_tab_button")
+                        onClick = { onNewTab(showingIncognito) },
+                        modifier = Modifier.testTag("empty_group_new_tab_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
@@ -275,7 +252,180 @@ fun TabSwitcherOverlay(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("New Tab")
+                        Text(if (showingIncognito) "New incognito tab" else "New tab")
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 160.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(displayedTabs, key = { it.id }) { tab ->
+                        val isSelected = tab.id == activeTabId
+                        val isIncognito = tab.isIncognito
+                        val cardBg = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surface
+                        val titleColor = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
+                        val subtitleColor = if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant
+                        val previewBitmap = if (!tab.isStartPage) tabPreviews[tab.id] else null
+
+                        Card(
+                            onClick = { onSelectTab(tab.id) },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = cardBg),
+                            elevation = CardDefaults.cardElevation(defaultElevation = if (isSelected) 3.dp else 1.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = when {
+                                    isSelected && isIncognito -> IncognitoAccent
+                                    isSelected -> MaterialTheme.colorScheme.primary
+                                    isIncognito -> IncognitoAccent.copy(alpha = 0.25f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(210.dp)
+                                .testTag("tab_card_${tab.id}")
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Tab Card Header (Favicon + Title + Close X)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (tab.isStartPage) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (isIncognito) {
+                                                    IncognitoAccent.copy(alpha = 0.18f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                },
+                                                modifier = Modifier.size(22.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = if (isIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
+                                                        contentDescription = null,
+                                                        tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            SiteFavicon(
+                                                title = tab.title,
+                                                urlOrHost = tab.url,
+                                                size = 22.dp,
+                                                shape = RoundedCornerShape(6.dp),
+                                                iconPadding = 3.dp
+                                            )
+                                        }
+
+                                        Text(
+                                            text = tab.title,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = titleColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = { onCloseTab(tab.id) },
+                                        modifier = Modifier.testTag("close_tab_${tab.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Close tab ${tab.title}",
+                                            tint = subtitleColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                // Page Preview Area
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            color = if (isIncognito) {
+                                                IncognitoSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (previewBitmap != null) {
+                                        Image(
+                                            bitmap = previewBitmap.asImageBitmap(),
+                                            contentDescription = "Preview of ${tab.title}",
+                                            contentScale = ContentScale.Crop,
+                                            alignment = Alignment.TopCenter,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else if (tab.isStartPage) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
+                                                contentDescription = null,
+                                                tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Text(
+                                                text = if (isIncognito) "Private Start Page" else "Atlas Start Page",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = subtitleColor,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 2
+                                            )
+                                        }
+                                    } else {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(12.dp)
+                                        ) {
+                                            SiteFavicon(
+                                                title = tab.title,
+                                                urlOrHost = tab.url,
+                                                size = 38.dp,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            Text(
+                                                text = UrlClassifier.extractHost(tab.url).ifBlank { tab.url },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = subtitleColor,
+                                                maxLines = 2,
+                                                textAlign = TextAlign.Center,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
