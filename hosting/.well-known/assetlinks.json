@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.farhadvarietiesstore.browser",
+      "sha256_cert_fingerprints": [
+        "D3:6D:D5:C7:F4:E4:FE:0D:BA:4E:9E:F0:34:E6:D1:37:F3:CE:DA:2B:C3:C4:C9:FF:D0:5E:FA:E2:E4:49:20:D9"
+      ]
+    }
+  }
+]
