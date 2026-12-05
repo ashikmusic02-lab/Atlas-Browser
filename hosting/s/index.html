@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Atlas Browser</title>
+<style>
+body{margin:0;font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;background:#f2f4f3;color:#12201f;display:grid;place-items:center;min-height:100vh;padding:20px}
+.c{background:#fff;border:1px solid #dde4e2;border-radius:18px;padding:24px;max-width:420px;width:100%;text-align:center}
+h1{font-size:20px;margin:0 0 6px}p{color:#5d6e6c;margin:8px 0}
+a.b{display:block;background:#0f7a6b;color:#fff;text-decoration:none;font-weight:700;border-radius:12px;padding:13px;margin-top:14px}
+a.g{background:transparent;color:#12201f;border:1px solid #dde4e2}
+.hide{display:none!important}
+</style></head><body>
+<div class="c">
+  <h1 id="t">🧭 Atlas Browser</h1>
+  <p id="m">লিংক যাচাই হচ্ছে…</p>
+  <a id="app" class="b hide" href="#">অ্যাপে খুলুন</a>
+  <a id="play" class="b hide" href="#">Play Store থেকে ইনস্টল করুন</a>
+  <a id="web" class="b g hide" href="#">ওয়েবে দেখুন</a>
+</div>
+<script>
+(function () {
+  // ===== সেটিংস: অ্যাপ Play Store-এ আসার পর PLAY_LIVE = true করুন =====
+  var PLAY_LIVE = false;
+  var PACKAGE = "com.farhadvarietiesstore.browser";
+  var PROJECT = "atlas-browser-5b831";
+  var API_KEY = "AIzaSyAoWNowq6UgeJHCL5QhirX19vsusuL2pR0";
+  // ====================================================================
+  var $ = function (id) { return document.getElementById(id); };
+  var show = function (id) { $(id).classList.remove("hide"); };
+  var parts = location.pathname.split("/").filter(Boolean);
+  var slug = parts[0] === "s" ? parts[1] : "";
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(slug || "")) { $("m").textContent = "এই লিংকটি সঠিক নয়।"; return; }
+  var base = "https://firestore.googleapis.com/v1/projects/" + PROJECT + "/databases/(default)/documents";
+  fetch(base + "/smart_links/" + slug + "?key=" + API_KEY).then(function (r) {
+    if (!r.ok) throw new Error("nf"); return r.json();
+  }).then(function (d) {
+    var f = d.fields || {};
+    var active = f.active && f.active.booleanValue === true;
+    var dest = f.destinationUrl && f.destinationUrl.stringValue;
+    var camp = (f.campaignId && f.campaignId.stringValue) || "";
+    if (!active || !dest) { $("m").textContent = "এই লিংকটি এখন বন্ধ আছে।"; return; }
+    count();
+    var isAndroid = /android/i.test(navigator.userAgent);
+    var referrer = "smart_link_id=" + slug + (camp ? "&campaign=" + camp : "");
+    var playUrl = "https://play.google.com/store/apps/details?id=" + PACKAGE + "&referrer=" + encodeURIComponent(referrer);
+    $("m").textContent = "লিংকটি অ্যাপে খুলতে নিচের বাটন চাপুন।";
+    $("web").href = dest; show("web");
+    if (isAndroid) {
+      var intent = "intent://" + location.host + "/s/" + slug + "#Intent;scheme=https;package=" + PACKAGE +
+        (PLAY_LIVE ? ";S.browser_fallback_url=" + encodeURIComponent(playUrl) : "") + ";end";
+      $("app").href = intent; show("app");
+      if (PLAY_LIVE) { $("play").href = playUrl; show("play"); }
+      else { $("m").textContent = "অ্যাপ ইনস্টল থাকলে “অ্যাপে খুলুন” চাপুন। অ্যাপটি শীঘ্রই Play Store-এ আসছে।"; }
+      setTimeout(function () { location.href = intent; }, 400);
+    } else {
+      $("m").textContent = "এই লিংকটি Android ফোনে অ্যাপে খোলে। এখানে ওয়েবে দেখতে পারেন।";
+    }
+  }).catch(function () { $("m").textContent = "লিংকটি পাওয়া যায়নি।"; });
+
+  // আনুমানিক ভিজিট গণনা: একই ব্রাউজারে ১২ ঘণ্টায় একবার
+  function count() {
+    try {
+      var k = "sl_" + slug, last = +localStorage.getItem(k) || 0;
+      if (Date.now() - last < 12 * 3600 * 1000) return;
+      localStorage.setItem(k, String(Date.now()));
+    } catch (e) {}
+    var doc = "projects/" + PROJECT + "/databases/(default)/documents/smart_link_stats/" + slug;
+    fetch(base + ":commit?key=" + API_KEY, {
+      method: "POST", keepalive: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ writes: [{ transform: { document: doc, fieldTransforms: [{ fieldPath: "pageViews", increment: { integerValue: "1" } }] } }] })
+    }).catch(function () {});
+  }
+})();
+</script></body></html>
