@@ -19,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -232,13 +233,15 @@ class Phase6SmartLinkTest {
         assertTrue(normalSiteAction is SmartLinkAction.OpenStandardUrl)
         assertEquals(1, resolver.calls.size)
 
-        // 3) Client-side open-redirect / javascript: guard in FirebaseSmartLinkRepository.parseCallableResponse
-        val unsafeParsed = FirebaseSmartLinkRepository.parseCallableResponse(
+        // 3) Client-side open-redirect / javascript: guard in FirebaseSmartLinkRepository.mapSmartLinkDocument
+        val unsafeParsed = FirebaseSmartLinkRepository.mapSmartLinkDocument(
             requestedLinkId = "AbC123_xyz89",
-            rawData = mapOf(
-                "status" to "ACTIVE",
-                "linkId" to "AbC123_xyz89",
-                "originalUrl" to "javascript:alert(1)"
+            documentId = "AbC123_xyz89",
+            exists = true,
+            data = mapOf(
+                "active" to true,
+                "destinationUrl" to "javascript:alert(1)",
+                "title" to "Unsafe Link"
             )
         )
         assertEquals(SmartLinkResolutionStatus.INVALID, unsafeParsed.status)
@@ -390,5 +393,84 @@ class Phase6SmartLinkTest {
         val reopenFirst = coordinator.handleIncomingUrl("https://links.atlasbrowser.test/s/FirstLink_01")
         assertTrue(reopenFirst is SmartLinkAction.Navigate)
         assertEquals(3, resolver.calls.size)
+    }
+
+    @Test
+    fun directFirestoreSmartLinkDocumentMapping_handlesActiveDisabledMissingAndFailureStates() {
+        val active = FirebaseSmartLinkRepository.mapSmartLinkDocument(
+            requestedLinkId = "req_slug_1",
+            documentId = "doc_slug_1",
+            exists = true,
+            data = mapOf(
+                "active" to true,
+                "destinationUrl" to "https://example.org/landing?ref=atlas",
+                "title" to "Launch Offer",
+                "campaignId" to "spring_2026"
+            )
+        )
+        assertEquals(SmartLinkResolutionStatus.ACTIVE, active.status)
+        assertEquals("doc_slug_1", active.linkId)
+        assertEquals("https://example.org/landing?ref=atlas", active.originalUrl)
+        assertEquals("Launch Offer", active.postTitle)
+        assertEquals("spring_2026", active.campaignName)
+
+        val activeWithoutCampaign = FirebaseSmartLinkRepository.mapSmartLinkDocument(
+            requestedLinkId = "doc_slug_2",
+            documentId = "doc_slug_2",
+            exists = true,
+            data = mapOf(
+                "destinationUrl" to "https://example.org/no-campaign",
+                "title" to "No Campaign"
+            )
+        )
+        assertEquals(SmartLinkResolutionStatus.ACTIVE, activeWithoutCampaign.status)
+        assertNull(activeWithoutCampaign.campaignName)
+
+        val disabled = FirebaseSmartLinkRepository.mapSmartLinkDocument(
+            requestedLinkId = "doc_slug_3",
+            documentId = "doc_slug_3",
+            exists = true,
+            data = mapOf(
+                "active" to false,
+                "destinationUrl" to "https://example.org/paused"
+            )
+        )
+        assertEquals(SmartLinkResolutionStatus.DISABLED, disabled.status)
+        assertNull(disabled.originalUrl)
+
+        val missing = FirebaseSmartLinkRepository.mapSmartLinkDocument(
+            requestedLinkId = "missing_01",
+            documentId = "missing_01",
+            exists = false,
+            data = null
+        )
+        assertEquals(SmartLinkResolutionStatus.INVALID, missing.status)
+
+        val permissionDenied = FirebaseSmartLinkRepository.mapFailureByCode(
+            requestedLinkId = "denied_01",
+            errorCodeName = "PERMISSION_DENIED",
+            message = "Permission denied"
+        )
+        assertEquals(SmartLinkResolutionStatus.INVALID, permissionDenied.status)
+
+        val notFound = FirebaseSmartLinkRepository.mapFailureByCode(
+            requestedLinkId = "missing_02",
+            errorCodeName = "NOT_FOUND",
+            message = "Not found"
+        )
+        assertEquals(SmartLinkResolutionStatus.INVALID, notFound.status)
+
+        val unavailable = FirebaseSmartLinkRepository.mapFailureByCode(
+            requestedLinkId = "offline_01",
+            errorCodeName = "UNAVAILABLE",
+            message = "Unavailable"
+        )
+        assertEquals(SmartLinkResolutionStatus.NETWORK_ERROR, unavailable.status)
+
+        val ioError = FirebaseSmartLinkRepository.mapFirestoreFailure(
+            requestedLinkId = "offline_02",
+            error = IOException("Connection reset")
+        )
+        assertEquals(SmartLinkResolutionStatus.NETWORK_ERROR, ioError.status)
     }
 }
