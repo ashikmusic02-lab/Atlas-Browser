@@ -2,18 +2,33 @@ package com.example.ui
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
+import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.MainActivity
+import com.example.R
+import com.example.ads.AdMobManager
+import com.example.ads.AdPolicyEngine
+import com.example.ads.AppOpenBridge
+import com.example.ads.AppOpenTimingState
 import com.example.browser.BrowserDestination
 import com.example.browser.BrowserTab
+import com.example.browser.DisplayShortcut
 import com.example.browser.DownloadPrompt
 import com.example.browser.FileChooserRequest
 import com.example.browser.FindInPageState
@@ -22,6 +37,11 @@ import com.example.browser.UrlClassifier
 import com.example.browser.WebPermissionPrompt
 import com.example.browser.WebViewCallbacks
 import com.example.browser.WebViewPool
+import com.example.data.auth.AuthCancelledException
+import com.example.data.auth.AuthRepository
+import com.example.data.auth.AuthUiState
+import com.example.data.auth.BrowserUser
+import com.example.data.auth.FirebaseAuthRepository
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.BrowserDatabase
 import com.example.data.local.DownloadEntity
@@ -29,20 +49,11 @@ import com.example.data.local.HistoryEntity
 import com.example.data.local.ShortcutEntity
 import com.example.data.preferences.BrowserPreferences
 import com.example.data.preferences.BrowserSettings
+import com.example.data.preferences.PersistedAdState
 import com.example.data.preferences.SearchEngine
 import com.example.data.preferences.ThemeMode
-import com.example.ads.AdMobManager
-import com.example.ads.AdPolicyEngine
-import com.example.ads.AppOpenBridge
-import com.example.ads.AppOpenTimingState
-import com.example.browser.DisplayShortcut
-import com.example.data.preferences.PersistedAdState
-import com.example.data.auth.AuthCancelledException
-import com.example.data.auth.AuthRepository
-import com.example.data.auth.AuthUiState
-import com.example.data.auth.BrowserUser
-import com.example.data.auth.FirebaseAuthRepository
 import com.example.data.remote.AdminSyncPolicy
+import com.example.data.remote.DeviceCountryResolver
 import com.example.data.remote.FirestoreDiscoverContentSource
 import com.example.data.remote.FirestoreRemoteConfigRepository
 import com.example.data.remote.FirestoreShortcutRepository
@@ -54,12 +65,12 @@ import com.example.data.remote.RemoteShortcutRepository
 import com.example.data.remote.UserProfileRemote
 import com.example.data.remote.UserProfileRepository
 import com.example.data.repository.BrowserRepository
+import com.example.data.repository.ContinueWhereYouLeftEntry
+import com.example.data.repository.ContinueWhereYouLeftStore
 import com.example.data.repository.DiscoverCategory
 import com.example.data.repository.DiscoverItem
 import com.example.data.repository.DiscoverRepository
 import com.example.data.repository.DiscoverUiState
-import com.example.data.repository.LocalCuratedDiscoverSource
-import com.example.BuildConfig
 import com.example.firebase.BrowserAnalyticsTracker
 import com.example.firebase.FirebaseAvailability
 import com.example.firebase.FirebaseClientProvider
@@ -191,8 +202,28 @@ class BrowserViewModel(
     private val _selectedDiscoverDetailItem = MutableStateFlow<DiscoverItem?>(null)
     val selectedDiscoverDetailItem: StateFlow<DiscoverItem?> = _selectedDiscoverDetailItem.asStateFlow()
 
+    private val continueWhereYouLeftStore = ContinueWhereYouLeftStore(application.cacheDir)
+
+    private val _continueWhereYouLeft = MutableStateFlow<List<ContinueWhereYouLeftEntry>>(emptyList())
+    val continueWhereYouLeft: StateFlow<List<ContinueWhereYouLeftEntry>> = _continueWhereYouLeft.asStateFlow()
+
+    fun continueWhereYouLeftFile(entry: ContinueWhereYouLeftEntry) =
+        continueWhereYouLeftStore.getScreenshotFile(entry)
+
+    data class FullscreenWebViewState(
+        val view: View,
+        val callback: WebChromeClient.CustomViewCallback
+    )
+
+    private val _fullscreenWebView = MutableStateFlow<FullscreenWebViewState?>(null)
+    val fullscreenWebView: StateFlow<FullscreenWebViewState?> = _fullscreenWebView.asStateFlow()
+
     private val _remoteAppConfig = MutableStateFlow(RemoteAppConfig())
     val remoteAppConfig: StateFlow<RemoteAppConfig> = _remoteAppConfig.asStateFlow()
+
+    val aiModeUrl: StateFlow<String?> = _remoteAppConfig
+        .combine(_remoteAppConfig) { config, _ -> AdminSyncPolicy.resolveAiModeUrl(config) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AdminSyncPolicy.resolveAiModeUrl(RemoteAppConfig()))
 
     private val _isRemoteConfigVerified = MutableStateFlow(false)
     val isRemoteConfigVerified: StateFlow<Boolean> = _isRemoteConfigVerified.asStateFlow()
@@ -207,15 +238,6 @@ class BrowserViewModel(
         SharingStarted.Eagerly,
         AdPolicyEngine.resolveEffectiveAdConfig(false, RemoteAppConfig())
     )
-
-    data class SponsoredRewardPrompt(
-        val item: DiscoverItem,
-        val inNewTab: Boolean
-    )
-
-    private val _pendingSponsoredRewardPrompt = MutableStateFlow<SponsoredRewardPrompt?>(null)
-    val pendingSponsoredRewardPrompt: StateFlow<SponsoredRewardPrompt?> =
-        _pendingSponsoredRewardPrompt.asStateFlow()
 
     private val _dismissedAnnouncement = MutableStateFlow<String?>(null)
     val activeAnnouncementBanner: StateFlow<String?> = combine(
@@ -260,7 +282,7 @@ class BrowserViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val downloads: StateFlow<List<DownloadEntity>> = repository.downloads
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val shortcuts: StateFlow<List<ShortcutEntity>> = repository.shortcuts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -332,6 +354,9 @@ class BrowserViewModel(
 
     private val lastRecordedHistoryByTab = mutableMapOf<String, String>()
     private val pendingUserPageLoadTabIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val backNavigatingTabIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var pendingPostFirstLaunchSmartLinkAd = false
     @Volatile
     private var persistedAdState = PersistedAdState()
     private val pendingExternalLaunchUrls = mutableListOf<String>()
@@ -361,6 +386,7 @@ class BrowserViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             persistedAdState = repository.loadOrInitAdState()
             repository.seedDefaultShortcutsIfEmpty()
+            _continueWhereYouLeft.value = continueWhereYouLeftStore.loadEntries()
             loadRemoteAppConfigInternal()
             loadDiscoverFeedInternal(forceRefresh = false)
             loadRemoteShortcutsInternal()
@@ -442,16 +468,24 @@ class BrowserViewModel(
     }
 
     fun selectDestination(dest: BrowserDestination) {
-        _destination.value = dest
+        val targetDest = if (dest == BrowserDestination.DISCOVER && !_remoteAppConfig.value.discoverEnabled) {
+            BrowserDestination.HOME
+        } else {
+            dest
+        }
+        if (targetDest != BrowserDestination.HOME && _destination.value == BrowserDestination.HOME) {
+            captureContinueWhereYouLeftSnapshot(activeTab.value)
+        }
+        _destination.value = targetDest
         _showTabSwitcher.value = false
         _showHistorySheet.value = false
-        if (dest != BrowserDestination.DISCOVER) {
+        if (targetDest != BrowserDestination.DISCOVER) {
             _selectedDiscoverDetailItem.value = null
         }
-        if (dest == BrowserDestination.DOWNLOADS) {
+        if (targetDest == BrowserDestination.DOWNLOADS) {
             refreshDownloadStatuses()
         }
-        analyticsTracker.logScreenView(dest.name, activeTab.value.isIncognito)
+        analyticsTracker.logScreenView(targetDest.name, activeTab.value.isIncognito)
     }
 
     fun selectDiscoverCategory(category: DiscoverCategory) {
@@ -491,28 +525,11 @@ class BrowserViewModel(
 
     private fun startRemoteSyncObservers() {
         viewModelScope.launch(Dispatchers.IO) {
-            var lastSeenRevision: Long? = null
-            var lastDiscoverEnabled: Boolean? = null
             remoteConfigRepository.observePublicConfigState().collect { state ->
-                val newConfig = state.config
-                _isRemoteConfigVerified.value = state.isRemoteVerified
-                _remoteAppConfig.value = newConfig
-                AdMobManager.syncRemoteConfig(
-                    context = getApplication<Application>().applicationContext,
+                applyRemoteConfigState(
                     isRemoteVerified = state.isRemoteVerified,
-                    config = newConfig
+                    config = state.config
                 )
-                if (state.isRemoteVerified) {
-                    val revisionChanged = lastSeenRevision != null &&
-                        newConfig.contentRevision != lastSeenRevision
-                    val reEnabled = lastDiscoverEnabled == false && newConfig.discoverEnabled
-                    lastSeenRevision = newConfig.contentRevision
-                    lastDiscoverEnabled = newConfig.discoverEnabled
-                    if (revisionChanged || reEnabled) {
-                        discoverRepository.invalidateRemoteCache()
-                        loadDiscoverFeedInternal(forceRefresh = true)
-                    }
-                }
             }
         }
 
@@ -527,97 +544,87 @@ class BrowserViewModel(
         _selectedDiscoverDetailItem.value = item
     }
 
-    fun openDiscoverDestination(item: DiscoverItem, inNewTab: Boolean = false) {
+    fun openDiscoverDestination(
+        item: DiscoverItem,
+        inNewTab: Boolean = false,
+        activity: Activity? = null
+    ) {
         _selectedDiscoverDetailItem.value = null
         analyticsTracker.logDiscoverItemOpened(item.id, item.category.id, activeTab.value.isIncognito)
         if (!item.isSponsored) {
-            proceedOpenDiscoverItem(item, inNewTab)
+            proceedOpenDiscoverItem(item, inNewTab, countForPageRule = true, bypassSmartLinkDeferral = false)
             return
         }
 
-        viewModelScope.launch {
-            val tapCount = withContext(Dispatchers.IO) {
-                repository.incrementSponsoredTapCount()
-            }
-            persistedAdState = persistedAdState.copy(sponsoredTapCount = tapCount)
-            val effConfig = effectiveAdConfig.value
-            val shouldPrompt = AdPolicyEngine.shouldPromptRewardedForSponsoredTap(tapCount) &&
-                effConfig.adsEnabled &&
-                effConfig.rewardedEnabled &&
-                AdMobManager.isRewardedAdReadyAndEligible(
-                    lastFullScreenAtMs = persistedAdState.lastFullScreenAdAtMs,
-                    fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs
-                )
-            if (BuildConfig.DEBUG) {
-                Log.d("AtlasAds", "sponsored_post_tap | tapCount=$tapCount prompt=$shouldPrompt")
-            }
-            if (shouldPrompt) {
-                _pendingSponsoredRewardPrompt.value = SponsoredRewardPrompt(item = item, inNewTab = inNewTab)
-            } else {
-                proceedOpenDiscoverItem(item, inNewTab)
-            }
-        }
-    }
+        val effConfig = effectiveAdConfig.value
+        val shouldTrySponsoredInterstitial =
+            AdPolicyEngine.shouldTriggerSponsoredTapInterstitial(effConfig) &&
+                canShowInterstitialSafely(allowModalBypass = true)
 
-    fun cancelSponsoredRewardPrompt() {
-        _pendingSponsoredRewardPrompt.value = null
-    }
-
-    fun confirmWatchSponsoredRewarded(activity: Activity?) {
-        val prompt = _pendingSponsoredRewardPrompt.value ?: return
-        _pendingSponsoredRewardPrompt.value = null
-        if (activity == null) {
-            proceedOpenDiscoverItem(prompt.item, prompt.inNewTab)
+        if (!shouldTrySponsoredInterstitial) {
+            proceedOpenDiscoverItem(item, inNewTab, countForPageRule = true, bypassSmartLinkDeferral = false)
             return
         }
-        AdMobManager.showPreloadedRewardedOrFallback(
-            activity = activity,
-            lastFullScreenAtMs = persistedAdState.lastFullScreenAdAtMs,
+
+        if (BuildConfig.DEBUG) {
+            Log.d("AtlasAds", "sponsored_post_tap | requesting_interstitial id=${item.id}")
+        }
+        AdMobManager.showInterstitialOrWaitThenOpen(
+            activity = activity ?: AdMobManager.currentResumedActivity(),
+            lastInterstitialShownAtMs = persistedAdState.lastInterstitialShownAtMs,
             fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs,
-            onAdShown = { shownAtMs ->
-                val updatedTimestamps = AdPolicyEngine.pruneRollingHourTimestamps(
-                    persistedAdState.fullScreenTimestampsMs + shownAtMs,
-                    shownAtMs
-                )
-                persistedAdState = persistedAdState.copy(
-                    lastFullScreenAdAtMs = shownAtMs,
-                    fullScreenTimestampsMs = updatedTimestamps
-                )
-                viewModelScope.launch(Dispatchers.IO) {
-                    repository.recordFullScreenAdShown(shownAtMs, isAppOpen = false)
+            reason = "sponsored_discover_tap",
+            timeoutMs = 1_000L,
+            canStillShow = { canShowInterstitialSafely(allowModalBypass = true) },
+            onAdShown = ::handleInterstitialShown,
+            onProceed = { adWasShown ->
+                if (adWasShown) {
+                    pendingPostFirstLaunchSmartLinkAd = false
                 }
-            },
-            onCompletedOrFallback = {
-                proceedOpenDiscoverItem(prompt.item, prompt.inNewTab)
+                proceedOpenDiscoverItem(
+                    item = item,
+                    inNewTab = inNewTab,
+                    countForPageRule = !adWasShown,
+                    bypassSmartLinkDeferral = true
+                )
             }
         )
     }
 
-    private fun proceedOpenDiscoverItem(item: DiscoverItem, inNewTab: Boolean) {
+    private fun proceedOpenDiscoverItem(
+        item: DiscoverItem,
+        inNewTab: Boolean,
+        countForPageRule: Boolean = true,
+        bypassSmartLinkDeferral: Boolean = false
+    ) {
         if (inNewTab) {
             createNewTab(
                 incognito = false,
                 initialUrl = item.destinationUrl,
                 titleHint = item.title,
-                isUserInitiated = true
+                isUserInitiated = countForPageRule,
+                bypassSmartLinkDeferral = bypassSmartLinkDeferral
             )
         } else {
             loadUrlInActiveTab(
                 url = item.destinationUrl,
                 titleHint = item.title,
-                isUserInitiated = true
+                isUserInitiated = countForPageRule,
+                bypassSmartLinkDeferral = bypassSmartLinkDeferral
             )
         }
     }
 
     fun signInWithGoogle(activityContext: android.content.Context) {
         if (!authRepository.availability.isConfigured) {
+            Log.w("Auth", "Google Sign-In unavailable: service configuration absent.")
             _authUiState.value = AuthUiState.FirebaseNotConfigured(authRepository.availability.statusMessage)
-            emitSnackbar("Add google-services.json first to enable Google Sign-In")
+            emitSnackbar("Sign-in is currently unavailable.")
             return
         }
         if (!authRepository.availability.hasGoogleWebClientId) {
-            val msg = "Enable Google Sign-In in Firebase Console and re-download google-services.json."
+            Log.w("Auth", "Google Sign-In unavailable: web client ID missing.")
+            val msg = "Sign-in is currently unavailable."
             _authUiState.value = AuthUiState.Error(msg)
             emitSnackbar(msg)
             return
@@ -699,12 +706,26 @@ class BrowserViewModel(
             return
         }
         val state = remoteConfigRepository.fetchPublicConfigState()
-        _isRemoteConfigVerified.value = state.isRemoteVerified
-        _remoteAppConfig.value = state.config
-        AdMobManager.syncRemoteConfig(
-            context = getApplication<Application>().applicationContext,
+        applyRemoteConfigState(
             isRemoteVerified = state.isRemoteVerified,
             config = state.config
+        )
+    }
+
+    private fun applyRemoteConfigState(
+        isRemoteVerified: Boolean,
+        config: RemoteAppConfig
+    ) {
+        _isRemoteConfigVerified.value = isRemoteVerified
+        _remoteAppConfig.value = config
+        if (!config.discoverEnabled && _destination.value == BrowserDestination.DISCOVER) {
+            _selectedDiscoverDetailItem.value = null
+            _destination.value = BrowserDestination.HOME
+        }
+        AdMobManager.syncRemoteConfig(
+            context = getApplication<Application>().applicationContext,
+            isRemoteVerified = isRemoteVerified,
+            config = config
         )
     }
 
@@ -717,7 +738,7 @@ class BrowserViewModel(
     private suspend fun loadDiscoverFeedInternal(forceRefresh: Boolean = false) {
         val result = discoverRepository.loadDiscoverFeed(
             forceRefresh = forceRefresh,
-            respectEmptyRemoteCatalog = _remoteAppConfig.value.contentRevision > 0L
+            respectEmptyRemoteCatalog = true
         )
         result.fold(
             onSuccess = { feed ->
@@ -730,28 +751,44 @@ class BrowserViewModel(
                 val openDetail = _selectedDiscoverDetailItem.value
                 if (openDetail != null && feed.items.none { it.id == openDetail.id }) {
                     _selectedDiscoverDetailItem.value = null
-                    emitSnackbar("Selected post is no longer available")
                 }
                 _discoverUiState.value = DiscoverUiState.Success(
                     categories = feed.categories,
                     allItems = feed.items,
                     sourceLabel = feed.sourceLabel,
-                    isUsingFallback = feed.isUsingFallback,
-                    statusNotice = feed.statusNotice
+                    isUsingFallback = false,
+                    statusNotice = null
                 )
             },
             onFailure = { error ->
+                Log.w("Discover", "Failed loading Discover stories: ${error.message}")
                 _discoverUiState.value = DiscoverUiState.Error(
-                    message = error.message ?: "Unable to load Discover content right now."
+                    message = "Couldn't load stories. Check your connection."
                 )
             }
         )
+    }
+
+    fun openAiMode() {
+        val url = aiModeUrl.value ?: return
+        val tab = activeTab.value
+        if (tab.isStartPage) {
+            loadUrlInActiveTab(url, titleHint = "AI Mode", isUserInitiated = true)
+        } else {
+            createNewTab(
+                incognito = tab.isIncognito,
+                initialUrl = url,
+                titleHint = "AI Mode",
+                isUserInitiated = true
+            )
+        }
     }
 
     fun setTabSwitcherVisible(visible: Boolean, activity: Activity? = null) {
         val wasVisible = _showTabSwitcher.value
         if (visible) {
             capturePreviewForTab(activeTab.value.id)
+            captureContinueWhereYouLeftSnapshot(activeTab.value)
         }
         _showTabSwitcher.value = visible
         if (visible && !wasVisible) {
@@ -761,9 +798,32 @@ class BrowserViewModel(
 
     private fun capturePreviewForTab(tabId: String) {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
-        if (tab.isStartPage || tab.errorMessage != null) return
+        if (tab.isStartPage || tab.isIncognito || tab.errorMessage != null) return
         val bitmap = webViewPool.captureTabPreview(tabId) ?: return
         _tabPreviews.update { current -> current + (tabId to bitmap) }
+    }
+
+    private fun captureContinueWhereYouLeftSnapshot(tab: BrowserTab) {
+        if (tab.isIncognito ||
+            tab.isStartPage ||
+            tab.errorMessage != null ||
+            !UrlClassifier.isValidExternalHttpUrl(tab.url)
+        ) {
+            return
+        }
+        val bitmap = webViewPool.captureTabPreview(
+            tabId = tab.id,
+            targetWidthPx = ContinueWhereYouLeftStore.TARGET_WIDTH_PX
+        ) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = continueWhereYouLeftStore.savePageSnapshot(
+                url = tab.url,
+                title = tab.title,
+                faviconUrl = null,
+                sourceBitmap = bitmap
+            )
+            _continueWhereYouLeft.value = updated
+        }
     }
 
     fun setHistorySheetVisible(visible: Boolean) {
@@ -977,7 +1037,12 @@ class BrowserViewModel(
         when (action) {
             is SmartLinkAction.IgnoredDuplicate -> Unit
             is SmartLinkAction.OpenStandardUrl -> {
-                openUrlPreservingTabsOnMain(action.url, titleHint = null)
+                openUrlPreservingTabsOnMain(
+                    url = action.url,
+                    titleHint = null,
+                    isUserInitiated = true,
+                    bypassSmartLinkDeferral = true
+                )
             }
             is SmartLinkAction.Navigate -> {
                 analyticsTracker.logSmartLinkOpened(
@@ -986,9 +1051,72 @@ class BrowserViewModel(
                     isDeferred = action.isDeferred,
                     isIncognito = activeTab.value.isIncognito
                 )
-                openUrlPreservingTabsOnMain(action.destinationUrl, titleHint = action.titleHint)
+                val decision = AdPolicyEngine.resolveSmartLinkAdDecision(
+                    showAd = action.showAd,
+                    firstSessionDone = persistedAdState.firstSessionDone
+                )
+                when (decision) {
+                    AdPolicyEngine.SmartLinkAdDecision.NONE_COUNT_PAGE -> {
+                        openUrlPreservingTabsOnMain(
+                            url = action.destinationUrl,
+                            titleHint = action.titleHint,
+                            isUserInitiated = true,
+                            bypassSmartLinkDeferral = true
+                        )
+                        markFirstSessionDoneIfNeeded()
+                    }
+                    AdPolicyEngine.SmartLinkAdDecision.DEFER_TO_NEXT_NAVIGATION -> {
+                        pendingPostFirstLaunchSmartLinkAd = true
+                        openUrlPreservingTabsOnMain(
+                            url = action.destinationUrl,
+                            titleHint = action.titleHint,
+                            isUserInitiated = true,
+                            bypassSmartLinkDeferral = true
+                        )
+                        markFirstSessionDoneIfNeeded()
+                    }
+                    AdPolicyEngine.SmartLinkAdDecision.SHOW_NOW -> {
+                        val effConfig = effectiveAdConfig.value
+                        if (effConfig.adsEnabled &&
+                            effConfig.interstitialEnabled &&
+                            canShowInterstitialSafely(allowModalBypass = true)
+                        ) {
+                            AdMobManager.showInterstitialOrWaitThenOpen(
+                                activity = AdMobManager.currentResumedActivity(),
+                                lastInterstitialShownAtMs = persistedAdState.lastInterstitialShownAtMs,
+                                fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs,
+                                reason = "smart_link_open",
+                                timeoutMs = 1_000L,
+                                canStillShow = { canShowInterstitialSafely(allowModalBypass = true) },
+                                onAdShown = ::handleInterstitialShown,
+                                onProceed = { adWasShown ->
+                                    if (adWasShown) {
+                                        pendingPostFirstLaunchSmartLinkAd = false
+                                    }
+                                    viewModelScope.launch {
+                                        openUrlPreservingTabsOnMain(
+                                            url = action.destinationUrl,
+                                            titleHint = action.titleHint,
+                                            isUserInitiated = !adWasShown,
+                                            bypassSmartLinkDeferral = true
+                                        )
+                                        markFirstSessionDoneIfNeeded()
+                                    }
+                                }
+                            )
+                        } else {
+                            openUrlPreservingTabsOnMain(
+                                url = action.destinationUrl,
+                                titleHint = action.titleHint,
+                                isUserInitiated = true,
+                                bypassSmartLinkDeferral = true
+                            )
+                            markFirstSessionDoneIfNeeded()
+                        }
+                    }
+                }
                 if (action.isDeferred) {
-                    emitSnackbar(action.titleHint?.let { "Opened Smart Link: $it" } ?: "Opened deferred Smart Link")
+                    emitSnackbar(action.titleHint?.let { "Opened: $it" } ?: "Opened link")
                 }
             }
             is SmartLinkAction.ShowNotice -> {
@@ -997,13 +1125,29 @@ class BrowserViewModel(
         }
     }
 
-    private suspend fun openUrlPreservingTabsOnMain(url: String, titleHint: String?) {
+    private suspend fun openUrlPreservingTabsOnMain(
+        url: String,
+        titleHint: String?,
+        isUserInitiated: Boolean = true,
+        bypassSmartLinkDeferral: Boolean = false
+    ) {
         withContext(Dispatchers.Main) {
             val tab = activeTab.value
             if (tab.isStartPage) {
-                loadUrlInActiveTab(url, titleHint = titleHint)
+                loadUrlInActiveTab(
+                    url = url,
+                    titleHint = titleHint,
+                    isUserInitiated = isUserInitiated,
+                    bypassSmartLinkDeferral = bypassSmartLinkDeferral
+                )
             } else {
-                createNewTab(incognito = false, initialUrl = url, titleHint = titleHint)
+                createNewTab(
+                    incognito = false,
+                    initialUrl = url,
+                    titleHint = titleHint,
+                    isUserInitiated = isUserInitiated,
+                    bypassSmartLinkDeferral = bypassSmartLinkDeferral
+                )
             }
         }
     }
@@ -1011,9 +1155,38 @@ class BrowserViewModel(
     fun loadUrlInActiveTab(
         url: String,
         titleHint: String? = null,
+        isUserInitiated: Boolean = false,
+        bypassSmartLinkDeferral: Boolean = false
+    ) {
+        if (isUserInitiated && !bypassSmartLinkDeferral && consumePendingFirstSessionSmartLinkAdIfEligible()) {
+            AdMobManager.showInterstitialOrWaitThenOpen(
+                activity = AdMobManager.currentResumedActivity(),
+                lastInterstitialShownAtMs = persistedAdState.lastInterstitialShownAtMs,
+                fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs,
+                reason = "smart_link_second_navigation",
+                timeoutMs = 1_000L,
+                canStillShow = { canShowInterstitialSafely(allowModalBypass = true) },
+                onAdShown = ::handleInterstitialShown,
+                onProceed = { adWasShown ->
+                    performLoadUrlInActiveTab(
+                        url = url,
+                        titleHint = titleHint,
+                        isUserInitiated = !adWasShown
+                    )
+                }
+            )
+            return
+        }
+        performLoadUrlInActiveTab(url = url, titleHint = titleHint, isUserInitiated = isUserInitiated)
+    }
+
+    private fun performLoadUrlInActiveTab(
+        url: String,
+        titleHint: String? = null,
         isUserInitiated: Boolean = false
     ) {
         val tab = activeTab.value
+        backNavigatingTabIds.remove(tab.id)
         val normalizedUrl = if (settings.value.httpsOnly && url.startsWith("http://")) {
             "https://" + url.removePrefix("http://")
         } else {
@@ -1048,8 +1221,51 @@ class BrowserViewModel(
         initialUrl: String? = null,
         titleHint: String? = null,
         isUserInitiated: Boolean = false,
+        activity: Activity? = null,
+        bypassSmartLinkDeferral: Boolean = false
+    ) {
+        if (isUserInitiated &&
+            !initialUrl.isNullOrBlank() &&
+            !bypassSmartLinkDeferral &&
+            consumePendingFirstSessionSmartLinkAdIfEligible()
+        ) {
+            AdMobManager.showInterstitialOrWaitThenOpen(
+                activity = activity ?: AdMobManager.currentResumedActivity(),
+                lastInterstitialShownAtMs = persistedAdState.lastInterstitialShownAtMs,
+                fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs,
+                reason = "smart_link_second_navigation",
+                timeoutMs = 1_000L,
+                canStillShow = { canShowInterstitialSafely(allowModalBypass = true) },
+                onAdShown = ::handleInterstitialShown,
+                onProceed = { adWasShown ->
+                    performCreateNewTab(
+                        incognito = incognito,
+                        initialUrl = initialUrl,
+                        titleHint = titleHint,
+                        isUserInitiated = !adWasShown,
+                        activity = activity
+                    )
+                }
+            )
+            return
+        }
+        performCreateNewTab(
+            incognito = incognito,
+            initialUrl = initialUrl,
+            titleHint = titleHint,
+            isUserInitiated = isUserInitiated,
+            activity = activity
+        )
+    }
+
+    private fun performCreateNewTab(
+        incognito: Boolean,
+        initialUrl: String? = null,
+        titleHint: String? = null,
+        isUserInitiated: Boolean = false,
         activity: Activity? = null
     ) {
+        captureContinueWhereYouLeftSnapshot(activeTab.value)
         val currentSettings = settings.value
         val normalizedInitialUrl = initialUrl?.takeIf { it.isNotBlank() }?.let { raw ->
             if (currentSettings.httpsOnly && raw.startsWith("http://")) {
@@ -1086,6 +1302,9 @@ class BrowserViewModel(
     fun selectTab(tabId: String, activity: Activity? = null) {
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
         val wasDifferentTab = tabId != _activeTabId.value
+        if (wasDifferentTab) {
+            captureContinueWhereYouLeftSnapshot(activeTab.value)
+        }
         _activeTabId.value = tabId
         _destination.value = BrowserDestination.HOME
         _showTabSwitcher.value = false
@@ -1163,11 +1382,12 @@ class BrowserViewModel(
         pendingUserPageLoadTabIds.remove(tab.id)
         val wv = webViewPool.getWebView(tab.id)
         return if (wv != null && wv.canGoBack()) {
+            backNavigatingTabIds.add(tab.id)
             updateTab(tab.id) { it.copy(errorMessage = null, failingUrl = null) }
             wv.goBack()
             true
         } else {
-            goHomeInActiveTab(activity)
+            goHomeInActiveTab(activity, fromBackNavigation = true)
             true
         }
     }
@@ -1175,6 +1395,7 @@ class BrowserViewModel(
     fun goForwardInActiveTab() {
         val tab = activeTab.value
         pendingUserPageLoadTabIds.remove(tab.id)
+        backNavigatingTabIds.remove(tab.id)
         val wv = webViewPool.getWebView(tab.id) ?: return
         if (wv.canGoForward()) {
             updateTab(tab.id) { it.copy(errorMessage = null, failingUrl = null) }
@@ -1186,6 +1407,7 @@ class BrowserViewModel(
         val tab = activeTab.value
         if (tab.isStartPage) return
         pendingUserPageLoadTabIds.remove(tab.id)
+        backNavigatingTabIds.remove(tab.id)
         val wv = webViewPool.getWebView(tab.id) ?: return
         if (tab.isLoading) {
             wv.stopLoading()
@@ -1204,13 +1426,17 @@ class BrowserViewModel(
         }
     }
 
-    fun goHomeInActiveTab(activity: Activity? = null) {
+    fun goHomeInActiveTab(activity: Activity? = null, fromBackNavigation: Boolean = false) {
         val tab = activeTab.value
         val wasBrowsingWebPage = !tab.isStartPage
+        if (wasBrowsingWebPage) {
+            captureContinueWhereYouLeftSnapshot(tab)
+        }
         val remainingIncognito = _tabs.value.any { it.id != tab.id && it.isIncognito }
         webViewPool.removeTab(tab.id, tab.isIncognito, remainingIncognito)
         lastRecordedHistoryByTab.remove(tab.id)
         pendingUserPageLoadTabIds.remove(tab.id)
+        backNavigatingTabIds.remove(tab.id)
         _tabPreviews.update { it - tab.id }
         _findInPage.value = FindInPageState()
         updateTab(tab.id) {
@@ -1226,7 +1452,7 @@ class BrowserViewModel(
                 failingUrl = null
             )
         }
-        if (wasBrowsingWebPage && !tab.isIncognito) {
+        if (wasBrowsingWebPage && !tab.isIncognito && !fromBackNavigation) {
             tryShowInterstitialAtNaturalBreak(activity, "leave_page_to_home")
         }
     }
@@ -1247,47 +1473,118 @@ class BrowserViewModel(
         val wv = webViewPool.getWebView(tab.id)
         if (wv != null && !tab.isStartPage) {
             webViewPool.applySettings(wv, tab.copy(isDesktopMode = nextDesktop), settings.value)
-            wv.reload()
+            val currentUrl = wv.url ?: tab.url
+            val rewritten = if (nextDesktop) UrlClassifier.rewriteForDesktopMode(currentUrl) else null
+            if (rewritten != null && rewritten != currentUrl) {
+                webViewPool.loadUrl(tab.id, rewritten, settings.value)
+            } else {
+                wv.reload()
+            }
         }
         emitSnackbar(if (nextDesktop) "Desktop site enabled" else "Mobile site enabled")
     }
 
-    private fun tryShowInterstitialAtNaturalBreak(activity: Activity?, reason: String) {
-        if (activity == null) return
-        if (!persistedAdState.interstitialDue) return
-        if (_pendingDownloadPrompt.value != null ||
-            _pendingPermissionPrompt.value != null ||
+    fun addToHomeScreenForActiveTab(context: Context) {
+        val tab = activeTab.value
+        if (tab.isStartPage || !UrlClassifier.isValidExternalHttpUrl(tab.url)) return
+        val host = UrlClassifier.extractHost(tab.url).ifBlank { "Page" }
+        val title = tab.title.ifBlank { host }.take(40)
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+            emitSnackbar("Home screen shortcuts are not supported on this device")
+            return
+        }
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse(tab.url)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val shortcut = ShortcutInfoCompat.Builder(context, "atlas_pin_${tab.url.hashCode()}")
+            .setShortLabel(title)
+            .setLongLabel(title)
+            .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
+            .setIntent(launchIntent)
+            .build()
+        val requested = ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+        if (requested) {
+            emitSnackbar("Added to Home screen")
+        }
+    }
+
+    fun exitFullscreenVideo(): Boolean {
+        val current = _fullscreenWebView.value ?: return false
+        _fullscreenWebView.value = null
+        runCatching { current.callback.onCustomViewHidden() }
+        return true
+    }
+
+    private fun canShowInterstitialSafely(allowModalBypass: Boolean = false): Boolean {
+        val hasActiveDownloads = _pendingDownloadPrompt.value != null ||
+            downloads.value.any { it.status == "RUNNING" || it.status == "QUEUED" }
+        if (_fullscreenWebView.value != null || hasActiveDownloads) {
+            return false
+        }
+        if (_pendingPermissionPrompt.value != null ||
             _pendingFileChooser.value != null ||
-            _smartLinkNotice.value != null ||
-            _selectedDiscoverDetailItem.value != null ||
-            _pendingSponsoredRewardPrompt.value != null
+            _smartLinkNotice.value != null
         ) {
+            return false
+        }
+        if (!allowModalBypass && _selectedDiscoverDetailItem.value != null) {
+            return false
+        }
+        return true
+    }
+
+    private fun consumePendingFirstSessionSmartLinkAdIfEligible(): Boolean {
+        if (!pendingPostFirstLaunchSmartLinkAd) return false
+        pendingPostFirstLaunchSmartLinkAd = false
+        val effConfig = effectiveAdConfig.value
+        return effConfig.adsEnabled &&
+            effConfig.interstitialEnabled &&
+            canShowInterstitialSafely(allowModalBypass = true)
+    }
+
+    private fun markFirstSessionDoneIfNeeded() {
+        if (!persistedAdState.firstSessionDone) {
+            persistedAdState = persistedAdState.copy(firstSessionDone = true)
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.markFirstSessionDone()
+            }
+        }
+    }
+
+    private fun handleInterstitialShown(shownAtMs: Long) {
+        val updatedTimestamps = AdPolicyEngine.pruneRollingHourTimestamps(
+            persistedAdState.fullScreenTimestampsMs + shownAtMs,
+            shownAtMs
+        )
+        persistedAdState = persistedAdState.copy(
+            userPageOpenCount = 0,
+            interstitialDue = false,
+            lastInterstitialShownAtMs = shownAtMs,
+            lastFullScreenAdAtMs = shownAtMs,
+            fullScreenTimestampsMs = updatedTimestamps
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.recordInterstitialShown(shownAtMs)
+        }
+    }
+
+    private fun tryShowInterstitialAtNaturalBreak(activity: Activity?, reason: String) {
+        val targetActivity = activity ?: AdMobManager.currentResumedActivity() ?: return
+        if (!persistedAdState.interstitialDue) return
+        if (!canShowInterstitialSafely(allowModalBypass = false)) {
             if (BuildConfig.DEBUG) {
-                Log.d("AtlasAds", "interstitial_skipped | reason=modal_dialog_active break=$reason")
+                Log.d("AtlasAds", "interstitial_skipped | reason=video_download_or_modal break=$reason")
             }
             return
         }
         AdMobManager.tryShowInterstitialIfReady(
-            activity = activity,
-            lastFullScreenAtMs = persistedAdState.lastFullScreenAdAtMs,
+            activity = targetActivity,
+            lastInterstitialShownAtMs = persistedAdState.lastInterstitialShownAtMs,
             fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs,
             reason = reason,
-            onAdShown = { shownAtMs ->
-                val updatedTimestamps = AdPolicyEngine.pruneRollingHourTimestamps(
-                    persistedAdState.fullScreenTimestampsMs + shownAtMs,
-                    shownAtMs
-                )
-                persistedAdState = persistedAdState.copy(
-                    userPageOpenCount = 0,
-                    interstitialDue = false,
-                    lastFullScreenAdAtMs = shownAtMs,
-                    fullScreenTimestampsMs = updatedTimestamps
-                )
-                viewModelScope.launch(Dispatchers.IO) {
-                    repository.saveInterstitialCounterState(pageOpenCount = 0, due = false)
-                    repository.recordFullScreenAdShown(shownAtMs, isAppOpen = false)
-                }
-            },
+            onAdShown = ::handleInterstitialShown,
             onAdDismissed = {}
         )
     }
@@ -1368,6 +1665,7 @@ class BrowserViewModel(
     fun clearHistory() {
         viewModelScope.launch(Dispatchers.IO) {
             repository.clearHistory()
+            _continueWhereYouLeft.value = continueWhereYouLeftStore.clearAll()
             emitSnackbar("Browsing history cleared")
         }
     }
@@ -1515,6 +1813,7 @@ class BrowserViewModel(
             if (clearHistory) {
                 repository.clearHistory()
             }
+            _continueWhereYouLeft.value = continueWhereYouLeftStore.clearAll()
         }
         webViewPool.clearAllBrowserData(clearCookies = clearCookies, clearCache = clearCache)
         emitSnackbar("Selected browsing data cleared")
@@ -1557,8 +1856,24 @@ class BrowserViewModel(
     }
 
     override fun onUserLinkNavigation(tabId: String, url: String) {
-        if (url.isNotBlank()) {
-            pendingUserPageLoadTabIds.add(tabId)
+        if (url.isBlank()) return
+        backNavigatingTabIds.remove(tabId)
+        pendingUserPageLoadTabIds.add(tabId)
+        if (tabId == _activeTabId.value && consumePendingFirstSessionSmartLinkAdIfEligible()) {
+            AdMobManager.showInterstitialOrWaitThenOpen(
+                activity = AdMobManager.currentResumedActivity(),
+                lastInterstitialShownAtMs = persistedAdState.lastInterstitialShownAtMs,
+                fullScreenTimestampsMs = persistedAdState.fullScreenTimestampsMs,
+                reason = "smart_link_second_navigation_link",
+                timeoutMs = 1_000L,
+                canStillShow = { canShowInterstitialSafely(allowModalBypass = true) },
+                onAdShown = ::handleInterstitialShown,
+                onProceed = { adWasShown ->
+                    if (adWasShown) {
+                        pendingUserPageLoadTabIds.remove(tabId)
+                    }
+                }
+            )
         }
     }
 
@@ -1571,7 +1886,8 @@ class BrowserViewModel(
     ) {
         val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
         if (tab.isStartPage) return
-        val wasUserInitiated = pendingUserPageLoadTabIds.remove(tabId)
+        val wasBackNavigation = backNavigatingTabIds.remove(tabId)
+        val wasUserInitiated = pendingUserPageLoadTabIds.remove(tabId) && !wasBackNavigation
         val resolvedTitle = title?.takeIf { it.isNotBlank() } ?: UrlClassifier.extractHost(url)
         updateTab(tabId) {
             it.copy(
@@ -1584,6 +1900,18 @@ class BrowserViewModel(
             )
         }
         capturePreviewForTab(tabId)
+        val refreshedTab = _tabs.value.firstOrNull { it.id == tabId } ?: tab
+        if (tabId == _activeTabId.value &&
+            _destination.value == BrowserDestination.HOME &&
+            !refreshedTab.isIncognito &&
+            refreshedTab.errorMessage == null &&
+            UrlClassifier.isValidExternalHttpUrl(url)
+        ) {
+            captureContinueWhereYouLeftSnapshot(refreshedTab)
+        }
+        if (tab.errorMessage == null && UrlClassifier.isValidExternalHttpUrl(url)) {
+            markFirstSessionDoneIfNeeded()
+        }
         if (wasUserInitiated &&
             tabId == _activeTabId.value &&
             tab.errorMessage == null &&
@@ -1699,6 +2027,14 @@ class BrowserViewModel(
         )
     }
 
+    override fun onEnterFullscreenView(view: View, callback: WebChromeClient.CustomViewCallback) {
+        _fullscreenWebView.value = FullscreenWebViewState(view = view, callback = callback)
+    }
+
+    override fun onExitFullscreenView() {
+        _fullscreenWebView.value = null
+    }
+
     override fun onOpenExternalUrl(url: String) {
         loadUrlInActiveTab(url)
     }
@@ -1706,6 +2042,9 @@ class BrowserViewModel(
     override fun isHttpsOnlyEnabled(): Boolean = settings.value.httpsOnly
 
     fun onActivityPause() {
+        if (_destination.value == BrowserDestination.HOME) {
+            captureContinueWhereYouLeftSnapshot(activeTab.value)
+        }
         webViewPool.pauseAll()
     }
 
@@ -1743,9 +2082,11 @@ class BrowserViewModelFactory(private val application: Application) : ViewModelP
         )
         val firebaseProvider = FirebaseClientProvider(application)
         val functionsGateway = FirebaseFunctionsGateway(firebaseProvider)
-        val remoteDiscoverSource = FirestoreDiscoverContentSource(firebaseProvider)
+        val remoteDiscoverSource = FirestoreDiscoverContentSource(
+            firebaseProvider = firebaseProvider,
+            deviceCountryProvider = { DeviceCountryResolver.resolveCountryCode(application) }
+        )
         val discoverRepo = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
             remoteSource = remoteDiscoverSource,
             isRemoteConfigured = { firebaseProvider.availability.isConfigured }
         )

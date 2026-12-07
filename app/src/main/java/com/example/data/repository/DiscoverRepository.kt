@@ -8,45 +8,32 @@ import kotlinx.coroutines.CancellationException
  * search filtering, and remote-to-local fallback across [DiscoverContentSource] implementations.
  */
 class DiscoverRepository(
-    private val contentSource: DiscoverContentSource = LocalCuratedDiscoverSource(),
     private val remoteSource: DiscoverContentSource? = null,
     private val isRemoteConfigured: () -> Boolean = { remoteSource != null }
 ) {
-    @Volatile
-    private var hasReceivedRemotePosts: Boolean = false
-
     fun invalidateRemoteCache() {
         (remoteSource as? FirestoreDiscoverContentSource)?.invalidateCache()
     }
 
     suspend fun loadDiscoverFeed(
         forceRefresh: Boolean = false,
-        respectEmptyRemoteCatalog: Boolean = hasReceivedRemotePosts
+        @Suppress("UNUSED_PARAMETER") respectEmptyRemoteCatalog: Boolean = true
     ): Result<DiscoverFeedData> {
-        if (remoteSource == null) {
-            return loadFromSingleSource(
-                source = contentSource,
-                isUsingFallback = false,
-                statusNotice = null
+        val source = remoteSource
+        if (source == null || !isRemoteConfigured()) {
+            return Result.failure(
+                IllegalStateException("Couldn't load stories. Check your connection.")
             )
         }
 
-        if (!isRemoteConfigured()) {
-            return loadFromSingleSource(
-                source = contentSource,
-                isUsingFallback = true,
-                statusNotice = "Firebase not configured yet — showing local curated Discover feed."
-            )
-        }
-
-        if (!forceRefresh && remoteSource is FirestoreDiscoverContentSource && remoteSource.hasFreshCache()) {
-            val cachedItems = remoteSource.getCachedItemsOrNull().orEmpty()
-            if (cachedItems.isNotEmpty()) {
+        if (!forceRefresh && source is FirestoreDiscoverContentSource && source.hasFreshCache()) {
+            val cachedItems = source.getCachedItemsOrNull()
+            if (cachedItems != null) {
                 return Result.success(
                     buildFeedData(
-                        rawCategories = remoteSource.getCachedCategoriesOrEmpty(),
+                        rawCategories = source.getCachedCategoriesOrEmpty(),
                         rawItems = cachedItems,
-                        sourceLabel = remoteSource.sourceName,
+                        sourceLabel = source.sourceName,
                         isUsingFallback = false,
                         statusNotice = null
                     )
@@ -54,80 +41,43 @@ class DiscoverRepository(
             }
         }
 
-        if (forceRefresh && remoteSource is FirestoreDiscoverContentSource) {
-            remoteSource.invalidateCache()
+        if (forceRefresh && source is FirestoreDiscoverContentSource) {
+            source.invalidateCache()
         }
 
         return try {
-            val remoteCategories = remoteSource.fetchCategories()
-            val remoteItems = remoteSource.fetchDiscoverItems()
-            if (remoteItems.isNotEmpty()) {
-                hasReceivedRemotePosts = true
-                Result.success(
-                    buildFeedData(
-                        rawCategories = remoteCategories,
-                        rawItems = remoteItems,
-                        sourceLabel = remoteSource.sourceName,
-                        isUsingFallback = false,
-                        statusNotice = null
-                    )
+            val remoteCategories = source.fetchCategories()
+            val remoteItems = source.fetchDiscoverItems()
+            Result.success(
+                buildFeedData(
+                    rawCategories = remoteCategories,
+                    rawItems = remoteItems,
+                    sourceLabel = source.sourceName,
+                    isUsingFallback = false,
+                    statusNotice = null
                 )
-            } else if (respectEmptyRemoteCatalog || hasReceivedRemotePosts) {
-                Result.success(
-                    buildFeedData(
-                        rawCategories = remoteCategories,
-                        rawItems = emptyList(),
-                        sourceLabel = remoteSource.sourceName,
-                        isUsingFallback = false,
-                        statusNotice = "No published cloud posts available right now."
-                    )
-                )
-            } else {
-                loadFromSingleSource(
-                    source = contentSource,
-                    isUsingFallback = true,
-                    statusNotice = "No published cloud posts yet — showing curated local Discover feed."
-                )
-            }
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (remoteSource is FirestoreDiscoverContentSource) {
-                val staleItems = remoteSource.getCachedItemsOrNull().orEmpty()
-                if (staleItems.isNotEmpty()) {
+            if (source is FirestoreDiscoverContentSource) {
+                val staleItems = source.getCachedItemsOrNull()
+                if (!staleItems.isNullOrEmpty()) {
                     return Result.success(
                         buildFeedData(
-                            rawCategories = remoteSource.getCachedCategoriesOrEmpty(),
+                            rawCategories = source.getCachedCategoriesOrEmpty(),
                             rawItems = staleItems,
-                            sourceLabel = "${remoteSource.sourceName} (Cached)",
-                            isUsingFallback = true,
-                            statusNotice = "Offline or cloud sync error — showing cached Discover content."
+                            sourceLabel = source.sourceName,
+                            isUsingFallback = false,
+                            statusNotice = null
                         )
                     )
                 }
             }
-            loadFromSingleSource(
-                source = contentSource,
-                isUsingFallback = true,
-                statusNotice = "Cloud sync unavailable — showing local curated Discover feed."
+            Result.failure(
+                IllegalStateException("Couldn't load stories. Check your connection.", e)
             )
         }
-    }
-
-    private suspend fun loadFromSingleSource(
-        source: DiscoverContentSource,
-        isUsingFallback: Boolean,
-        statusNotice: String?
-    ): Result<DiscoverFeedData> = runCatching {
-        val rawCategories = source.fetchCategories()
-        val rawItems = source.fetchDiscoverItems()
-        buildFeedData(
-            rawCategories = rawCategories,
-            rawItems = rawItems,
-            sourceLabel = source.sourceName,
-            isUsingFallback = isUsingFallback,
-            statusNotice = statusNotice
-        )
     }
 
     private fun buildFeedData(

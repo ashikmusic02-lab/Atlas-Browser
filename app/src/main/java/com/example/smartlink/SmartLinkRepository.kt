@@ -44,7 +44,7 @@ class FirebaseSmartLinkRepository(
             return SmartLinkResolutionResult(
                 status = SmartLinkResolutionStatus.INVALID,
                 linkId = cleanId,
-                errorMessage = "That Smart Link format is invalid."
+                errorMessage = "That link format is invalid."
             )
         }
 
@@ -53,7 +53,7 @@ class FirebaseSmartLinkRepository(
             return SmartLinkResolutionResult(
                 status = SmartLinkResolutionStatus.UNCONFIGURED,
                 linkId = cleanId,
-                errorMessage = "Connect Firebase (google-services.json) to open Smart Links."
+                errorMessage = null
             )
         }
 
@@ -142,7 +142,7 @@ class FirebaseSmartLinkRepository(
                 return SmartLinkResolutionResult(
                     status = SmartLinkResolutionStatus.INVALID,
                     linkId = requestedLinkId,
-                    errorMessage = "This Smart Link is invalid or could not be found."
+                    errorMessage = "This link is invalid or could not be found."
                 )
             }
 
@@ -152,7 +152,7 @@ class FirebaseSmartLinkRepository(
                 return SmartLinkResolutionResult(
                     status = SmartLinkResolutionStatus.DISABLED,
                     linkId = resolvedId,
-                    errorMessage = "This Smart Link has been disabled by the publisher."
+                    errorMessage = "This link has been disabled by the publisher."
                 )
             }
 
@@ -161,13 +161,15 @@ class FirebaseSmartLinkRepository(
                 return SmartLinkResolutionResult(
                     status = SmartLinkResolutionStatus.INVALID,
                     linkId = resolvedId,
-                    errorMessage = "Blocked an unsafe Smart Link destination."
+                    errorMessage = "Blocked an unsafe destination link."
                 )
             }
 
             val safeThumb = (data["thumbnailUrl"] as? String)
                 ?.trim()
                 ?.takeIf { UrlClassifier.isValidExternalHttpUrl(it) }
+
+            val showAd = (data["showAd"] as? Boolean) ?: false
 
             return SmartLinkResolutionResult(
                 status = SmartLinkResolutionStatus.ACTIVE,
@@ -176,7 +178,8 @@ class FirebaseSmartLinkRepository(
                 postTitle = (data["title"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
                 thumbnailUrl = safeThumb,
                 campaignName = (data["campaignId"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
-                category = (data["category"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                category = (data["category"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                showAd = showAd
             )
         }
 
@@ -205,13 +208,13 @@ class FirebaseSmartLinkRepository(
                 SmartLinkResolutionResult(
                     status = SmartLinkResolutionStatus.INVALID,
                     linkId = requestedLinkId,
-                    errorMessage = "This Smart Link is invalid or could not be found."
+                    errorMessage = "This link is invalid or could not be found."
                 )
             } else {
                 SmartLinkResolutionResult(
                     status = SmartLinkResolutionStatus.NETWORK_ERROR,
                     linkId = requestedLinkId,
-                    errorMessage = message ?: "Unable to verify this Smart Link right now."
+                    errorMessage = message ?: "Unable to verify this link right now."
                 )
             }
         }

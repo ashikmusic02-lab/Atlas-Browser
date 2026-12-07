@@ -16,6 +16,13 @@ object AdPolicyEngine {
     const val MAX_FULLSCREEN_ADS_PER_HOUR: Int = 6
     const val MAX_BACKOFF_RETRIES: Int = 5
     const val REWARDED_MIN_GAP_SECONDS: Long = 60L
+    const val INTERSTITIAL_MIN_GAP_SECONDS: Long = 30L
+
+    enum class SmartLinkAdDecision {
+        SHOW_NOW,
+        DEFER_TO_NEXT_NAVIGATION,
+        NONE_COUNT_PAGE
+    }
 
     fun resolveEffectiveAdConfig(
         isRemoteVerified: Boolean,
@@ -28,6 +35,7 @@ object AdPolicyEngine {
                 bannerEnabled = false,
                 interstitialEnabled = false,
                 rewardedEnabled = false,
+                sponsoredTapInterstitialEnabled = false,
                 homeBannerEnabled = false,
                 discoverBannerEnabled = false
             )
@@ -35,9 +43,27 @@ object AdPolicyEngine {
         return sanitized
     }
 
+    fun effectiveInterstitialGapSeconds(remoteMinIntervalSeconds: Long): Long {
+        return max(INTERSTITIAL_MIN_GAP_SECONDS, remoteMinIntervalSeconds.coerceAtLeast(0L))
+    }
+
     fun pruneRollingHourTimestamps(timestampsMs: List<Long>, nowMs: Long): List<Long> {
         val cutoff = nowMs - ONE_HOUR_MS
         return timestampsMs.filter { it in (cutoff + 1)..nowMs }
+    }
+
+    fun canShowInterstitial(
+        nowMs: Long,
+        lastInterstitialShownAtMs: Long,
+        timestampsMs: List<Long>,
+        minIntervalSeconds: Long
+    ): Boolean {
+        return canShowFullScreenAd(
+            nowMs = nowMs,
+            lastFullScreenAtMs = lastInterstitialShownAtMs,
+            timestampsMs = timestampsMs,
+            minIntervalSeconds = effectiveInterstitialGapSeconds(minIntervalSeconds)
+        )
     }
 
     fun canShowFullScreenAd(
@@ -119,7 +145,20 @@ object AdPolicyEngine {
         return nextCount to nextDue
     }
 
-    fun shouldPromptRewardedForSponsoredTap(sponsoredTapCountAfterIncrement: Int): Boolean {
-        return sponsoredTapCountAfterIncrement > 0 && sponsoredTapCountAfterIncrement % 2 == 0
+    fun shouldTriggerSponsoredTapInterstitial(config: RemoteAppConfig): Boolean {
+        return config.adsEnabled &&
+            config.interstitialEnabled &&
+            config.sponsoredTapInterstitialEnabled
+    }
+
+    fun resolveSmartLinkAdDecision(
+        showAd: Boolean,
+        firstSessionDone: Boolean
+    ): SmartLinkAdDecision {
+        return when {
+            !showAd -> SmartLinkAdDecision.NONE_COUNT_PAGE
+            !firstSessionDone -> SmartLinkAdDecision.DEFER_TO_NEXT_NAVIGATION
+            else -> SmartLinkAdDecision.SHOW_NOW
+        }
     }
 }

@@ -37,8 +37,7 @@ class BrowserRepository(
                 ShortcutEntity(title = "BBC News", url = "https://www.bbc.com/news", accentHex = 0xFFDC2626, sortOrder = 3),
                 ShortcutEntity(title = "MDN Docs", url = "https://developer.mozilla.org", accentHex = 0xFF0891B2, sortOrder = 4),
                 ShortcutEntity(title = "Hacker News", url = "https://news.ycombinator.com", accentHex = 0xFFEA580C, sortOrder = 5),
-                ShortcutEntity(title = "Reuters", url = "https://www.reuters.com", accentHex = 0xFFD97706, sortOrder = 6),
-                ShortcutEntity(title = "YouTube", url = "https://m.youtube.com", accentHex = 0xFFE11D48, sortOrder = 7)
+                ShortcutEntity(title = "YouTube", url = "https://www.youtube.com", accentHex = 0xFFE11D48, sortOrder = 6)
             )
             shortcutDao.insertAll(defaults)
         }
@@ -133,8 +132,11 @@ class BrowserRepository(
     suspend fun saveInterstitialCounterState(pageOpenCount: Int, due: Boolean) =
         preferences.saveInterstitialCounterState(pageOpenCount, due)
 
-    suspend fun incrementSponsoredTapCount(): Int =
-        preferences.incrementSponsoredTapCount()
+    suspend fun markFirstSessionDone() =
+        preferences.markFirstSessionDone()
+
+    suspend fun recordInterstitialShown(nowMs: Long) =
+        preferences.recordInterstitialShown(nowMs)
 
     suspend fun recordFullScreenAdShown(nowMs: Long, isAppOpen: Boolean) =
         preferences.recordFullScreenAdShown(nowMs, isAppOpen)

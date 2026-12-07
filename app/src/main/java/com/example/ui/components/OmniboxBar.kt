@@ -23,8 +23,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -33,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.History
@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -106,21 +105,22 @@ fun BrowserTopBar(
     isBookmarked: Boolean,
     searchEngine: SearchEngine,
     suggestions: List<OmniboxSuggestion>,
+    focusTrigger: Int = 0,
     onFocusChanged: (Boolean, String) -> Unit,
     onDraftChanged: (String) -> Unit,
     onSubmitInput: (String) -> Unit,
     onReloadOrStop: () -> Unit,
-    onGoBack: () -> Unit,
-    onGoForward: () -> Unit,
     onOpenTabSwitcher: () -> Unit,
     onNewTab: (Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
     onToggleDesktopMode: () -> Unit,
     onOpenFindInPage: () -> Unit,
     onShareUrl: () -> Unit,
+    onAddToHomeScreen: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    onClearBrowsingData: () -> Unit,
     onOpenSettings: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -135,6 +135,12 @@ fun BrowserTopBar(
         mutableStateOf(TextFieldValue(initial))
     }
     var menuExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(focusTrigger) {
+        if (focusTrigger > 0) {
+            focusRequester.requestFocus()
+        }
+    }
 
     LaunchedEffect(activeTab.url, isFocused) {
         if (!isFocused) {
@@ -197,13 +203,13 @@ fun BrowserTopBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
+                        .padding(start = 12.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     when {
                         isIncognito && activeTab.isStartPage -> {
                             Icon(
-                                imageVector = Icons.Default.VisibilityOff,
+                                imageVector = AtlasIcons.Incognito,
                                 contentDescription = "Incognito mode",
                                 tint = IncognitoAccent,
                                 modifier = Modifier.size(18.dp)
@@ -337,37 +343,75 @@ fun BrowserTopBar(
                             )
                         }
                     } else if (!activeTab.isStartPage && !isFocused) {
-                        IconButton(
-                            onClick = onReloadOrStop,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("omnibox_reload_stop_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
-                            Icon(
-                                imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
-                                contentDescription = if (activeTab.isLoading) "Stop loading" else "Reload page",
-                                tint = mutedTextColor,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            IconButton(
+                                onClick = {
+                                    if (activeTab.url.isNotBlank()) {
+                                        clipboardManager.setText(AnnotatedString(activeTab.url))
+                                        onShowMessage("Link copied")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("omnibox_pill_copy_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContentCopy,
+                                    contentDescription = "Copy link",
+                                    tint = mutedTextColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onShareUrl,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("omnibox_pill_share_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share page",
+                                    tint = mutedTextColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onReloadOrStop,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("omnibox_reload_stop_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
+                                    contentDescription = if (activeTab.isLoading) "Stop loading" else "Reload page",
+                                    tint = mutedTextColor,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Chrome "+" New Tab Button
-            IconButton(
-                onClick = {
-                    isFocused = false
-                    focusManager.clearFocus()
-                    onNewTab(false)
-                },
-                modifier = Modifier.testTag("top_new_tab_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "New tab",
-                    tint = primaryTextColor
-                )
+            // "+" New Tab Button is shown only on the Home / start page
+            if (activeTab.isStartPage) {
+                IconButton(
+                    onClick = {
+                        isFocused = false
+                        focusManager.clearFocus()
+                        onNewTab(false)
+                    },
+                    modifier = Modifier.testTag("top_new_tab_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "New tab",
+                        tint = primaryTextColor
+                    )
+                }
             }
 
             // Tab Count Switcher Button
@@ -405,7 +449,7 @@ fun BrowserTopBar(
                 }
             }
 
-            // Chrome-Style 3-Dot Overflow Menu
+            // 4-group Overflow Menu
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
@@ -422,89 +466,9 @@ fun BrowserTopBar(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false }
                 ) {
-                    // Top Quick Action Icon Row: Back, Forward, Refresh, Bookmark, Share
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val onWebPage = !activeTab.isStartPage
-                        IconButton(
-                            onClick = {
-                                menuExpanded = false
-                                onGoBack()
-                            },
-                            enabled = onWebPage,
-                            modifier = Modifier.testTag("menu_action_back")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back"
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                menuExpanded = false
-                                onGoForward()
-                            },
-                            enabled = onWebPage && activeTab.canGoForward,
-                            modifier = Modifier.testTag("menu_action_forward")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = "Forward"
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                menuExpanded = false
-                                onReloadOrStop()
-                            },
-                            enabled = onWebPage,
-                            modifier = Modifier.testTag("menu_action_refresh")
-                        ) {
-                            Icon(
-                                imageVector = if (activeTab.isLoading) Icons.Default.Close else Icons.Default.Refresh,
-                                contentDescription = if (activeTab.isLoading) "Stop" else "Refresh"
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                menuExpanded = false
-                                onToggleBookmark()
-                            },
-                            enabled = onWebPage,
-                            modifier = Modifier.testTag("menu_action_bookmark")
-                        ) {
-                            Icon(
-                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = if (isBookmarked) "Remove bookmark" else "Bookmark this page",
-                                tint = if (isBookmarked) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                menuExpanded = false
-                                onShareUrl()
-                            },
-                            enabled = onWebPage,
-                            modifier = Modifier.testTag("menu_action_share")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = "Share"
-                            )
-                        }
-                    }
+                    val onWebPage = !activeTab.isStartPage
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
+                    // Group 1: Tabs
                     DropdownMenuItem(
                         text = { Text("New tab") },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
@@ -516,14 +480,17 @@ fun BrowserTopBar(
                     )
                     DropdownMenuItem(
                         text = { Text("New incognito tab") },
-                        leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
+                        leadingIcon = { Icon(AtlasIcons.Incognito, contentDescription = null) },
                         onClick = {
                             menuExpanded = false
                             onNewTab(true)
                         },
                         modifier = Modifier.testTag("menu_item_incognito_tab")
                     )
+
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                    // Group 2: Library & Data
                     DropdownMenuItem(
                         text = { Text("History") },
                         leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
@@ -551,16 +518,55 @@ fun BrowserTopBar(
                         },
                         modifier = Modifier.testTag("menu_item_bookmarks")
                     )
+                    DropdownMenuItem(
+                        text = { Text("Clear browsing data") },
+                        leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onClearBrowsingData()
+                        },
+                        modifier = Modifier.testTag("menu_item_clear_browsing_data")
+                    )
+
                     HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                    // Group 3: Page Actions
+                    DropdownMenuItem(
+                        text = { Text(if (isBookmarked) "Remove bookmark" else "Add bookmark") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                contentDescription = null
+                            )
+                        },
+                        enabled = onWebPage,
+                        onClick = {
+                            menuExpanded = false
+                            onToggleBookmark()
+                        },
+                        modifier = Modifier.testTag("menu_item_toggle_bookmark")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Find in page") },
+                        leadingIcon = { Icon(Icons.Default.FindInPage, contentDescription = null) },
+                        enabled = onWebPage,
+                        onClick = {
+                            menuExpanded = false
+                            onOpenFindInPage()
+                        },
+                        modifier = Modifier.testTag("menu_item_find_in_page")
+                    )
                     DropdownMenuItem(
                         text = { Text("Desktop site") },
                         leadingIcon = { Icon(Icons.Default.Computer, contentDescription = null) },
                         trailingIcon = {
                             Checkbox(
                                 checked = activeTab.isDesktopMode,
-                                onCheckedChange = null
+                                onCheckedChange = null,
+                                enabled = onWebPage
                             )
                         },
+                        enabled = onWebPage,
                         onClick = {
                             menuExpanded = false
                             onToggleDesktopMode()
@@ -568,15 +574,19 @@ fun BrowserTopBar(
                         modifier = Modifier.testTag("menu_item_desktop_site")
                     )
                     DropdownMenuItem(
-                        text = { Text("Find in page") },
-                        leadingIcon = { Icon(Icons.Default.FindInPage, contentDescription = null) },
-                        enabled = !activeTab.isStartPage,
+                        text = { Text("Add to Home screen") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.AddToHomeScreen, contentDescription = null) },
+                        enabled = onWebPage,
                         onClick = {
                             menuExpanded = false
-                            onOpenFindInPage()
+                            onAddToHomeScreen()
                         },
-                        modifier = Modifier.testTag("menu_item_find_in_page")
+                        modifier = Modifier.testTag("menu_item_add_to_home_screen")
                     )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                    // Group 4: Settings
                     DropdownMenuItem(
                         text = { Text("Settings") },
                         leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },

@@ -78,6 +78,8 @@ import coil.request.ImageRequest
 import com.example.browser.UrlClassifier
 import com.example.data.repository.DiscoverCategory
 import com.example.data.repository.DiscoverItem
+import com.example.data.repository.YouTubeThumbnailHelper
+import com.example.ui.components.SiteFavicon
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -179,6 +181,9 @@ fun DiscoverThumbnail(
     }
 
     val remoteUrl = item.thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+    val ytUrls = remember(remoteUrl, item.destinationUrl) {
+        if (remoteUrl == null) YouTubeThumbnailHelper.thumbnailUrlsFor(item.destinationUrl) else null
+    }
 
     if (remoteUrl != null) {
         val imageRequest = remember(context, remoteUrl) {
@@ -204,6 +209,66 @@ fun DiscoverThumbnail(
                     item = item,
                     showEditorialFallback = showEditorialFallback,
                     modifier = Modifier.fillMaxSize()
+                )
+            },
+            success = {
+                SubcomposeAsyncImageContent(
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            }
+        )
+    } else if (ytUrls != null) {
+        val primaryYtRequest = remember(context, ytUrls.maxResUrl) {
+            ImageRequest.Builder(context)
+                .data(ytUrls.maxResUrl)
+                .crossfade(true)
+                .build()
+        }
+        val fallbackYtRequest = remember(context, ytUrls.hqFallbackUrl) {
+            ImageRequest.Builder(context)
+                .data(ytUrls.hqFallbackUrl)
+                .crossfade(true)
+                .build()
+        }
+        SubcomposeAsyncImage(
+            model = primaryYtRequest,
+            contentDescription = item.title,
+            contentScale = ContentScale.Crop,
+            modifier = sizeModifier,
+            loading = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(rememberShimmerBrush())
+                )
+            },
+            error = {
+                SubcomposeAsyncImage(
+                    model = fallbackYtRequest,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(rememberShimmerBrush())
+                        )
+                    },
+                    error = {
+                        DiscoverThumbnailFallback(
+                            item = item,
+                            showEditorialFallback = showEditorialFallback,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    },
+                    success = {
+                        SubcomposeAsyncImageContent(
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
                 )
             },
             success = {
@@ -256,20 +321,13 @@ private fun DiscoverThumbnailFallback(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(16.dp)
         ) {
-            Surface(
+            SiteFavicon(
+                title = item.sourceName,
+                urlOrHost = item.destinationUrl,
+                size = 48.dp,
                 shape = RoundedCornerShape(14.dp),
-                color = Color.White.copy(alpha = 0.18f),
-                modifier = Modifier.size(48.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = style.icon,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
+                iconPadding = 6.dp
+            )
             Text(
                 text = item.sourceName,
                 style = MaterialTheme.typography.titleSmall,

@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +47,16 @@ import androidx.compose.ui.unit.dp
 import com.example.browser.UrlClassifier
 import com.example.data.repository.DiscoverItem
 import com.example.ui.components.SiteFavicon
+
+@Composable
+private fun sponsoredPillColors(): Pair<Color, Color> {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return if (isDark) {
+        Color(0xFF334155) to Color(0xFFE2E8F0)
+    } else {
+        Color(0xFFE2E8F0) to Color(0xFF334155)
+    }
+}
 
 @Composable
 fun DiscoverSectionHeader(
@@ -137,26 +148,16 @@ fun DiscoverFeaturedHeroCard(
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.65f)
-                    ) {
-                        Text(
-                            text = item.category.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
                     if (item.isSponsored) {
+                        val (sponsoredBg, sponsoredFg) = sponsoredPillColors()
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            color = sponsoredBg
                         ) {
                             Text(
                                 text = "Sponsored",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = sponsoredFg,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -206,8 +207,23 @@ fun DiscoverFeaturedHeroCard(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (item.isSponsored) {
+                            val (sponsoredBg, sponsoredFg) = sponsoredPillColors()
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = sponsoredBg
+                            ) {
+                                Text(
+                                    text = "Sponsored",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = sponsoredFg,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
 
                     IconButton(
@@ -255,33 +271,23 @@ fun DiscoverFeaturedCard(
                     showEditorialFallback = true,
                     modifier = Modifier.fillMaxSize()
                 )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.65f)
+                if (item.isSponsored) {
+                    val (sponsoredBg, sponsoredFg) = sponsoredPillColors()
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = item.category.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    if (item.isSponsored) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            color = sponsoredBg
                         ) {
                             Text(
                                 text = "Sponsored",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = sponsoredFg,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -358,28 +364,19 @@ fun DiscoverTrendingCard(
                         )
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (item.isSponsored) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
-                        ) {
-                            Text(
-                                text = "Sponsored",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
+                if (item.isSponsored) {
+                    val (sponsoredBg, sponsoredFg) = sponsoredPillColors()
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = sponsoredBg
+                    ) {
+                        Text(
+                            text = "Sponsored",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = sponsoredFg,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
-                    Text(
-                        text = item.category.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
             Text(
@@ -492,14 +489,24 @@ fun DiscoverRecommendedSiteTile(
 fun DiscoverArticleCard(
     item: DiscoverItem,
     onClick: () -> Unit,
-    onQuickOpen: () -> Unit
+    onQuickOpen: () -> Unit,
+    isIncognito: Boolean = false
 ) {
+    val cardBg = if (isIncognito) com.example.ui.theme.IncognitoSurfaceElevated else MaterialTheme.colorScheme.surface
+    val titleColor = if (isIncognito) com.example.ui.theme.IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
+    val metaColor = if (isIncognito) com.example.ui.theme.IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = if (isIncognito) {
+        com.example.ui.theme.IncognitoAccent.copy(alpha = 0.25f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+    }
+
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = cardBg),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("discover_card_${item.id}")
@@ -518,57 +525,23 @@ fun DiscoverArticleCard(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.65f)
+                if (item.isSponsored) {
+                    val (sponsoredBg, sponsoredFg) = sponsoredPillColors()
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = item.category.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    if (item.isTrending) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.TrendingUp,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "Trending",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                )
-                            }
-                        }
-                    }
-                    if (item.isSponsored) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer
+                            color = sponsoredBg
                         ) {
                             Text(
                                 text = "Sponsored",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = sponsoredFg,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -577,21 +550,17 @@ fun DiscoverArticleCard(
             }
 
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = item.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = item.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = androidx.compose.ui.unit.TextUnit(15.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        lineHeight = androidx.compose.ui.unit.TextUnit(21f, androidx.compose.ui.unit.TextUnitType.Sp)
+                    ),
+                    color = titleColor,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -609,28 +578,46 @@ fun DiscoverArticleCard(
                         SiteFavicon(
                             title = item.sourceName,
                             urlOrHost = item.destinationUrl,
-                            size = 22.dp,
+                            size = 20.dp,
                             shape = RoundedCornerShape(6.dp),
-                            iconPadding = 3.dp
+                            iconPadding = 2.dp
                         )
                         Text(
                             text = "${item.sourceName} · ${item.publishedDateLabel}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = metaColor,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (item.isSponsored) {
+                            val (sponsoredBg, sponsoredFg) = sponsoredPillColors()
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = sponsoredBg,
+                                modifier = Modifier.testTag("discover_source_sponsored_${item.id}")
+                            ) {
+                                Text(
+                                    text = "Sponsored",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = sponsoredFg,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
 
                     IconButton(
                         onClick = onQuickOpen,
-                        modifier = Modifier.testTag("discover_quick_open_${item.id}")
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("discover_quick_open_${item.id}")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = "Open ${item.title} in browser",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            tint = metaColor,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -698,7 +685,8 @@ fun DiscoverLoadingState() {
 @Composable
 fun DiscoverEmptyState(
     hasSearch: Boolean,
-    onResetFilters: () -> Unit
+    onResetFilters: () -> Unit,
+    onRetry: () -> Unit = onResetFilters
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -722,21 +710,23 @@ fun DiscoverEmptyState(
                 modifier = Modifier.size(36.dp)
             )
             Text(
-                text = "No matching content",
+                text = if (hasSearch) "No matching stories" else "No posts yet",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                text = "Try a different keyword or reset the selected category filter.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
+            if (hasSearch) {
+                Text(
+                    text = "Try a different keyword or reset the selected category.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
             OutlinedButton(
-                onClick = onResetFilters,
-                modifier = Modifier.testTag("discover_reset_filters_button")
+                onClick = if (hasSearch) onResetFilters else onRetry,
+                modifier = Modifier.testTag(if (hasSearch) "discover_reset_filters_button" else "discover_retry_button")
             ) {
-                Text("Reset filters")
+                Text(if (hasSearch) "Reset filters" else "Retry")
             }
         }
     }
@@ -749,8 +739,8 @@ fun DiscoverErrorState(
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("discover_error_state")
@@ -765,25 +755,20 @@ fun DiscoverErrorState(
             Icon(
                 imageVector = Icons.Default.CloudOff,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(36.dp)
             )
             Text(
-                text = "Couldn't load Discover",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "Couldn't load stories. Check your connection.",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Button(
                 onClick = onRetry,
                 modifier = Modifier.testTag("discover_retry_button")
             ) {
-                Text("Try again")
+                Text("Retry")
             }
         }
     }

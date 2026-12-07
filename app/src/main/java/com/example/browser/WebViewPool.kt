@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -22,6 +23,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ScriptHandler
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.data.preferences.BrowserSettings
 import kotlin.math.roundToInt
 
@@ -40,6 +46,8 @@ interface WebViewCallbacks {
         allowMultiple: Boolean,
         acceptTypes: Array<String>
     )
+    fun onEnterFullscreenView(view: View, callback: WebChromeClient.CustomViewCallback)
+    fun onExitFullscreenView()
     fun onOpenExternalUrl(url: String)
     fun isHttpsOnlyEnabled(): Boolean
 }
@@ -47,12 +55,35 @@ interface WebViewCallbacks {
 class WebViewPool(private val appContext: Context) {
 
     private val webViews = mutableMapOf<String, WebView>()
-    private val lastDesktopModeByTab = mutableMapOf<String, Boolean>()
+    private val desktopModeByTab = mutableMapOf<String, Boolean>()
+    private val incognitoByTab = mutableMapOf<String, Boolean>()
+    private val latestSettingsByTab = mutableMapOf<String, BrowserSettings>()
+    private val desktopScriptByTab = mutableMapOf<String, ScriptHandler>()
 
     companion object {
         private const val DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val SAFE_EXTERNAL_SCHEMES = setOf("tel", "mailto", "sms", "geo")
+
+        private const val DESKTOP_VIEWPORT_SCRIPT = """
+            (function() {
+              function applyDesktopViewport() {
+                var head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+                if (!head) return;
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (!meta) {
+                  meta = document.createElement('meta');
+                  meta.name = 'viewport';
+                  head.appendChild(meta);
+                }
+                meta.setAttribute('content', 'width=1280, initial-scale=1.0');
+              }
+              applyDesktopViewport();
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', applyDesktopViewport, { once: true });
+              }
+            })();
+        """
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -66,6 +97,10 @@ class WebViewPool(private val appContext: Context) {
             applySettings(existing, tab, settings)
             return existing
         }
+
+        desktopModeByTab[tab.id] = tab.isDesktopMode
+        incognitoByTab[tab.id] = tab.isIncognito
+        latestSettingsByTab[tab.id] = settings
 
         val webView = WebView(appContext).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -102,6 +137,19 @@ class WebViewPool(private val appContext: Context) {
                 ): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase() ?: return false
+                    val isDesktop = desktopModeByTab[tab.id] ?: tab.isDesktopMode
+                    val isIncog = incognitoByTab[tab.id] ?: tab.isIncognito
+                    val currentSettings = latestSettingsByTab[tab.id] ?: settings
+
+                    if (view != null && request.isForMainFrame) {
+                        applyDesktopOrMobileSettings(
+                            webView = view,
+                            tabId = tab.id,
+                            isDesktopMode = isDesktop,
+                            isIncognito = isIncog,
+                            settings = currentSettings
+                        )
+                    }
 
                     val isUserMainFrameNav = (scheme == "http" || scheme == "https") &&
                         request.isForMainFrame &&
@@ -109,7 +157,10 @@ class WebViewPool(private val appContext: Context) {
                         !request.isRedirect
 
                     if (scheme == "http" && request.isForMainFrame && callbacks.isHttpsOnlyEnabled()) {
-                        val upgraded = "https://" + uri.toString().removePrefix("http://").removePrefix("HTTP://")
+                        var upgraded = "https://" + uri.toString().removePrefix("http://").removePrefix("HTTP://")
+                        if (isDesktop) {
+                            upgraded = UrlClassifier.rewriteForDesktopMode(upgraded) ?: upgraded
+                        }
                         if (isUserMainFrameNav) {
                             callbacks.onUserLinkNavigation(tab.id, upgraded)
                         }
@@ -118,8 +169,19 @@ class WebViewPool(private val appContext: Context) {
                     }
 
                     if (scheme == "http" || scheme == "https") {
+                        val rawUrl = uri.toString()
+                        if (isDesktop && request.isForMainFrame) {
+                            val rewritten = UrlClassifier.rewriteForDesktopMode(rawUrl)
+                            if (rewritten != null && rewritten != rawUrl) {
+                                if (isUserMainFrameNav) {
+                                    callbacks.onUserLinkNavigation(tab.id, rewritten)
+                                }
+                                view?.loadUrl(rewritten)
+                                return true
+                            }
+                        }
                         if (isUserMainFrameNav) {
-                            callbacks.onUserLinkNavigation(tab.id, uri.toString())
+                            callbacks.onUserLinkNavigation(tab.id, rawUrl)
                         }
                         return false
                     }
@@ -165,13 +227,49 @@ class WebViewPool(private val appContext: Context) {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    val isDesktop = desktopModeByTab[tab.id] ?: tab.isDesktopMode
+                    val isIncog = incognitoByTab[tab.id] ?: tab.isIncognito
+                    val currentSettings = latestSettingsByTab[tab.id] ?: settings
+                    if (view != null) {
+                        applyDesktopOrMobileSettings(
+                            webView = view,
+                            tabId = tab.id,
+                            isDesktopMode = isDesktop,
+                            isIncognito = isIncog,
+                            settings = currentSettings
+                        )
+                        if (isDesktop && currentSettings.javaScriptEnabled) {
+                            view.evaluateJavascript(DESKTOP_VIEWPORT_SCRIPT, null)
+                        }
+                    }
                     if (!url.isNullOrBlank()) {
                         callbacks.onPageStarted(tab.id, url)
                     }
                 }
 
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    if (view != null) {
+                        val isDesktop = desktopModeByTab[tab.id] ?: tab.isDesktopMode
+                        val isIncog = incognitoByTab[tab.id] ?: tab.isIncognito
+                        val currentSettings = latestSettingsByTab[tab.id] ?: settings
+                        applyDesktopOrMobileSettings(
+                            webView = view,
+                            tabId = tab.id,
+                            isDesktopMode = isDesktop,
+                            isIncognito = isIncog,
+                            settings = currentSettings
+                        )
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    val isDesktop = desktopModeByTab[tab.id] ?: tab.isDesktopMode
+                    val currentSettings = latestSettingsByTab[tab.id] ?: settings
+                    if (view != null && isDesktop && currentSettings.javaScriptEnabled) {
+                        view.evaluateJavascript(DESKTOP_VIEWPORT_SCRIPT, null)
+                    }
                     if (!url.isNullOrBlank()) {
                         callbacks.onPageFinished(
                             tabId = tab.id,
@@ -238,6 +336,19 @@ class WebViewPool(private val appContext: Context) {
                     callbacks.onShowFileChooser(filePathCallback, allowMultiple, acceptTypes)
                     return true
                 }
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view != null && callback != null) {
+                        callbacks.onEnterFullscreenView(view, callback)
+                    } else {
+                        super.onShowCustomView(view, callback)
+                    }
+                }
+
+                override fun onHideCustomView() {
+                    callbacks.onExitFullscreenView()
+                    super.onHideCustomView()
+                }
             }
         }
 
@@ -246,14 +357,36 @@ class WebViewPool(private val appContext: Context) {
         return webView
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     fun applySettings(webView: WebView, tab: BrowserTab, settings: BrowserSettings) {
-        val desktopChanged = lastDesktopModeByTab[tab.id] != tab.isDesktopMode
-        lastDesktopModeByTab[tab.id] = tab.isDesktopMode
+        applyDesktopOrMobileSettings(
+            webView = webView,
+            tabId = tab.id,
+            isDesktopMode = tab.isDesktopMode,
+            isIncognito = tab.isIncognito,
+            settings = settings
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
+    private fun applyDesktopOrMobileSettings(
+        webView: WebView,
+        tabId: String,
+        isDesktopMode: Boolean,
+        isIncognito: Boolean,
+        settings: BrowserSettings
+    ) {
+        val desktopChanged = desktopModeByTab[tabId] != isDesktopMode
+        desktopModeByTab[tabId] = isDesktopMode
+        incognitoByTab[tabId] = isIncognito
+        latestSettingsByTab[tabId] = settings
+
+        val targetUa = if (isDesktopMode) DESKTOP_USER_AGENT else null
 
         webView.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
-            domStorageEnabled = !tab.isIncognito
+            domStorageEnabled = !isIncognito
+            saveFormData = !isIncognito
             javaScriptCanOpenWindowsAutomatically = !settings.blockPopups
             setSupportMultipleWindows(false)
             setSupportZoom(true)
@@ -262,7 +395,7 @@ class WebViewPool(private val appContext: Context) {
             useWideViewPort = true
             loadWithOverviewMode = true
             textZoom = 100
-            layoutAlgorithm = if (tab.isDesktopMode) {
+            layoutAlgorithm = if (isDesktopMode) {
                 WebSettings.LayoutAlgorithm.NORMAL
             } else {
                 WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
@@ -272,36 +405,93 @@ class WebViewPool(private val appContext: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = true
             }
-            mixedContentMode = if (settings.httpsOnly || tab.isIncognito) {
+            mixedContentMode = if (settings.httpsOnly || isIncognito) {
                 WebSettings.MIXED_CONTENT_NEVER_ALLOW
             } else {
                 WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             }
-            userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else null
-            cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            if (userAgentString != targetUa) {
+                userAgentString = targetUa
+            }
+            cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+        }
+
+        if (isIncognito) {
+            webView.clearFormData()
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            val metadata = if (isDesktopMode) {
+                UserAgentMetadata.Builder()
+                    .setPlatform("Windows")
+                    .setPlatformVersion("10.0.0")
+                    .setArchitecture("x86")
+                    .setBitness(64)
+                    .setMobile(false)
+                    .setModel("")
+                    .build()
+            } else {
+                UserAgentMetadata.Builder().build()
+            }
+            WebSettingsCompat.setUserAgentMetadata(webView.settings, metadata)
+        }
+
+        if (isDesktopMode) {
+            if (desktopScriptByTab[tabId] == null &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            ) {
+                runCatching {
+                    WebViewCompat.addDocumentStartJavaScript(
+                        webView,
+                        DESKTOP_VIEWPORT_SCRIPT,
+                        setOf("*")
+                    )
+                }.onSuccess { handler ->
+                    desktopScriptByTab[tabId] = handler
+                }
+            }
+        } else {
+            desktopScriptByTab.remove(tabId)?.let { handler ->
+                runCatching { handler.remove() }
+            }
         }
 
         if (desktopChanged) {
             webView.setInitialScale(0)
         }
 
-        CookieManager.getInstance().setAcceptCookie(!tab.isIncognito)
+        CookieManager.getInstance().setAcceptCookie(!isIncognito)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
     }
 
     fun loadUrl(tabId: String, url: String, settings: BrowserSettings) {
         val webView = webViews[tabId] ?: return
+        val isDesktop = desktopModeByTab[tabId] ?: false
+        val isIncog = incognitoByTab[tabId] ?: false
+        applyDesktopOrMobileSettings(
+            webView = webView,
+            tabId = tabId,
+            isDesktopMode = isDesktop,
+            isIncognito = isIncog,
+            settings = settings
+        )
+        val effectiveUrl = if (isDesktop) {
+            UrlClassifier.rewriteForDesktopMode(url) ?: url
+        } else {
+            url
+        }
         val headers = if (settings.doNotTrack) mapOf("DNT" to "1") else emptyMap()
         if (headers.isNotEmpty()) {
-            webView.loadUrl(url, headers)
+            webView.loadUrl(effectiveUrl, headers)
         } else {
-            webView.loadUrl(url)
+            webView.loadUrl(effectiveUrl)
         }
     }
 
     fun getWebView(tabId: String): WebView? = webViews[tabId]
 
-    fun captureTabPreview(tabId: String, targetWidthPx: Int = 360): Bitmap? {
+    fun captureTabPreview(tabId: String, targetWidthPx: Int = 320): Bitmap? {
+        if (incognitoByTab[tabId] == true) return null
         val wv = webViews[tabId] ?: return null
         val vw = wv.width
         val vh = wv.height
@@ -338,7 +528,10 @@ class WebViewPool(private val appContext: Context) {
     }
 
     fun removeTab(tabId: String, wasIncognito: Boolean, hasRemainingIncognito: Boolean) {
-        lastDesktopModeByTab.remove(tabId)
+        desktopModeByTab.remove(tabId)
+        incognitoByTab.remove(tabId)
+        latestSettingsByTab.remove(tabId)
+        desktopScriptByTab.remove(tabId)?.let { runCatching { it.remove() } }
         webViews.remove(tabId)?.let { wv ->
             destroyWebViewSafely(wv, clearData = wasIncognito)
         }
@@ -418,7 +611,11 @@ class WebViewPool(private val appContext: Context) {
     }
 
     fun destroyAll() {
-        lastDesktopModeByTab.clear()
+        desktopModeByTab.clear()
+        incognitoByTab.clear()
+        latestSettingsByTab.clear()
+        desktopScriptByTab.values.forEach { runCatching { it.remove() } }
+        desktopScriptByTab.clear()
         webViews.values.forEach { wv ->
             destroyWebViewSafely(wv, clearData = false)
         }

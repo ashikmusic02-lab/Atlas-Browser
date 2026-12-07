@@ -9,10 +9,18 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,11 +30,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
@@ -34,6 +47,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Explore
@@ -42,7 +56,9 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -55,18 +71,27 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ads.AdMobBannerView
@@ -89,6 +114,10 @@ import com.example.ui.screens.HomeStartScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherOverlay
 import com.example.ui.theme.AtlasBrowserTheme
+import com.example.ui.theme.IncognitoAccent
+import com.example.ui.theme.IncognitoMuted
+import com.example.ui.theme.IncognitoOnSurface
+import com.example.ui.theme.IncognitoSurface
 
 @Composable
 fun AtlasBrowserApp(viewModel: BrowserViewModel) {
@@ -104,8 +133,10 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val suggestions by viewModel.omniboxSuggestions.collectAsStateWithLifecycle()
     val isBookmarked by viewModel.isActiveUrlBookmarked.collectAsStateWithLifecycle()
     val displayShortcuts by viewModel.displayShortcuts.collectAsStateWithLifecycle()
+    val continueWhereYouLeft by viewModel.continueWhereYouLeft.collectAsStateWithLifecycle()
+    val aiModeUrl by viewModel.aiModeUrl.collectAsStateWithLifecycle()
+    val fullscreenWebView by viewModel.fullscreenWebView.collectAsStateWithLifecycle()
     val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
-    val recentSites by viewModel.recentSites.collectAsStateWithLifecycle()
     val discoverUiState by viewModel.discoverUiState.collectAsStateWithLifecycle()
     val isDiscoverRefreshing by viewModel.isDiscoverRefreshing.collectAsStateWithLifecycle()
     val discoverItems by viewModel.discoverItems.collectAsStateWithLifecycle()
@@ -116,7 +147,6 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val remoteAppConfig by viewModel.remoteAppConfig.collectAsStateWithLifecycle()
     val remoteConfigVerified by viewModel.isRemoteConfigVerified.collectAsStateWithLifecycle()
     val effectiveAdConfig by viewModel.effectiveAdConfig.collectAsStateWithLifecycle()
-    val pendingSponsoredRewardPrompt by viewModel.pendingSponsoredRewardPrompt.collectAsStateWithLifecycle()
     val activeAnnouncementBanner by viewModel.activeAnnouncementBanner.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
@@ -135,10 +165,18 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     var showAddShortcutDialog by remember { mutableStateOf(false) }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
+    var omniboxFocusTrigger by remember { mutableIntStateOf(0) }
+    var lastBackPressTimeMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(remoteAppConfig.discoverEnabled, destination) {
+        if (!remoteAppConfig.discoverEnabled && destination == BrowserDestination.DISCOVER) {
+            viewModel.selectDestination(BrowserDestination.HOME)
         }
     }
 
@@ -221,43 +259,63 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
 
     val isBrowsingWebPage = destination == BrowserDestination.HOME && !activeTab.isStartPage
 
-    val showHomeBanner = remoteConfigVerified &&
-        destination == BrowserDestination.HOME &&
-        activeTab.isStartPage &&
+    // Section 9: Adaptive Banner appears ONLY on website pages, never on Home or Discover
+    val showBottomBannerSlot = isBrowsingWebPage &&
+        remoteConfigVerified &&
         effectiveAdConfig.adsEnabled &&
-        effectiveAdConfig.bannerEnabled &&
-        effectiveAdConfig.homeBannerEnabled
+        effectiveAdConfig.bannerEnabled
 
-    val showDiscoverBanner = remoteConfigVerified &&
-        destination == BrowserDestination.DISCOVER &&
-        effectiveAdConfig.adsEnabled &&
-        effectiveAdConfig.bannerEnabled &&
-        effectiveAdConfig.discoverBannerEnabled
-
-    val showBottomBannerSlot = !isBrowsingWebPage && (showHomeBanner || showDiscoverBanner)
-
-    // Back navigation handling
-    BackHandler(enabled = selectedDiscoverDetail != null) {
+    // Back navigation priority order:
+    // 1. Fullscreen WebView video
+    BackHandler(enabled = fullscreenWebView != null) {
+        viewModel.exitFullscreenVideo()
+    }
+    // 2. Discover detail sheet
+    BackHandler(enabled = fullscreenWebView == null && selectedDiscoverDetail != null) {
         viewModel.openDiscoverDetail(null)
     }
-    BackHandler(enabled = selectedDiscoverDetail == null && findInPage.isVisible) {
+    // 3. Find in page bar
+    BackHandler(enabled = fullscreenWebView == null && selectedDiscoverDetail == null && findInPage.isVisible) {
         viewModel.toggleFindInPage(false)
     }
+    // 4. Secondary app tabs -> return to Home
     BackHandler(
-        enabled = selectedDiscoverDetail == null &&
+        enabled = fullscreenWebView == null &&
+            selectedDiscoverDetail == null &&
             !findInPage.isVisible &&
             destination != BrowserDestination.HOME
     ) {
         viewModel.selectDestination(BrowserDestination.HOME)
     }
+    // 5. WebView back / return to Home
     BackHandler(
-        enabled = !findInPage.isVisible &&
+        enabled = fullscreenWebView == null &&
+            selectedDiscoverDetail == null &&
+            !findInPage.isVisible &&
             destination == BrowserDestination.HOME &&
             !activeTab.isStartPage &&
             !showTabSwitcher &&
             !showHistorySheet
     ) {
         viewModel.goBackInActiveTab(hostActivity)
+    }
+    // 6. Double-back on Home screen exits safely
+    BackHandler(
+        enabled = fullscreenWebView == null &&
+            selectedDiscoverDetail == null &&
+            !findInPage.isVisible &&
+            destination == BrowserDestination.HOME &&
+            activeTab.isStartPage &&
+            !showTabSwitcher &&
+            !showHistorySheet
+    ) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackPressTimeMs <= 2000L) {
+            hostActivity?.finish()
+        } else {
+            lastBackPressTimeMs = now
+            Toast.makeText(context, "Press back again to exit", Toast.LENGTH_SHORT).show()
+        }
     }
 
     val isDarkTheme = when (settings.themeMode) {
@@ -285,21 +343,22 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                 isBookmarked = isBookmarked,
                                 searchEngine = settings.searchEngine,
                                 suggestions = suggestions,
+                                focusTrigger = omniboxFocusTrigger,
                                 onFocusChanged = viewModel::updateOmniboxFocus,
                                 onDraftChanged = viewModel::updateOmniboxDraft,
                                 onSubmitInput = viewModel::submitOmniboxInput,
                                 onReloadOrStop = viewModel::reloadOrStopActiveTab,
-                                onGoBack = { viewModel.goBackInActiveTab(hostActivity) },
-                                onGoForward = viewModel::goForwardInActiveTab,
                                 onOpenTabSwitcher = { viewModel.setTabSwitcherVisible(true, hostActivity) },
                                 onNewTab = { incognito -> viewModel.createNewTab(incognito = incognito, activity = hostActivity) },
                                 onToggleBookmark = viewModel::toggleBookmarkForActiveTab,
                                 onToggleDesktopMode = viewModel::toggleDesktopModeForActiveTab,
                                 onOpenFindInPage = { viewModel.toggleFindInPage(true) },
                                 onShareUrl = shareActivePage,
+                                onAddToHomeScreen = { viewModel.addToHomeScreenForActiveTab(context) },
                                 onOpenHistory = { viewModel.setHistorySheetVisible(true) },
                                 onOpenDownloads = { viewModel.selectDestination(BrowserDestination.DOWNLOADS) },
                                 onOpenBookmarks = { viewModel.selectDestination(BrowserDestination.BOOKMARKS) },
+                                onClearBrowsingData = { showClearDataDialog = true },
                                 onOpenSettings = { viewModel.selectDestination(BrowserDestination.SETTINGS) },
                                 onShowMessage = viewModel::showMessage,
                                 modifier = Modifier.statusBarsPadding()
@@ -382,7 +441,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                     }
                 },
                 bottomBar = {
-                    if (!isBrowsingWebPage) {
+                    if (isBrowsingWebPage) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             AdMobBannerView(
                                 enabled = showBottomBannerSlot,
@@ -390,15 +449,29 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     .fillMaxWidth()
                                     .testTag("bottom_banner_ad_slot")
                             )
-                            if (!useNavigationRail) {
-                                AtlasBottomNavigationBar(
-                                    current = destination,
-                                    onSelect = viewModel::selectDestination
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.navigationBarsPadding())
+                            if (showBottomBannerSlot) {
+                                Spacer(modifier = Modifier.height(8.dp))
                             }
+                            AtlasWebsiteBottomBar(
+                                canGoBack = true,
+                                canGoForward = activeTab.canGoForward,
+                                tabCount = tabs.size,
+                                isIncognito = activeTab.isIncognito,
+                                onBack = { viewModel.goBackInActiveTab(hostActivity) },
+                                onForward = viewModel::goForwardInActiveTab,
+                                onHome = { viewModel.goHomeInActiveTab(hostActivity) },
+                                onShare = shareActivePage,
+                                onOpenTabs = { viewModel.setTabSwitcherVisible(true, hostActivity) }
+                            )
                         }
+                    } else if (!useNavigationRail) {
+                        AtlasBottomNavigationBar(
+                            current = destination,
+                            discoverEnabled = remoteAppConfig.discoverEnabled,
+                            onSelect = viewModel::selectDestination
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.navigationBarsPadding())
                     }
                 }
             ) { innerPadding ->
@@ -410,6 +483,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                     if (useNavigationRail && !isBrowsingWebPage) {
                         AtlasNavigationRail(
                             current = destination,
+                            discoverEnabled = remoteAppConfig.discoverEnabled,
                             onSelect = viewModel::selectDestination,
                             modifier = Modifier.fillMaxHeight()
                         )
@@ -430,12 +504,20 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                 if (activeTab.isStartPage) {
                                     HomeStartScreen(
                                         isIncognito = activeTab.isIncognito,
+                                        searchEngine = settings.searchEngine,
                                         shortcuts = displayShortcuts,
-                                        recentSites = recentSites,
+                                        continueWhereYouLeft = continueWhereYouLeft,
+                                        showContinueSection = remoteAppConfig.showContinueSection,
+                                        screenshotFileFor = viewModel::continueWhereYouLeftFile,
+                                        aiModeUrl = aiModeUrl,
+                                        discoverEnabled = remoteAppConfig.discoverEnabled,
                                         discoverPreview = discoverPreviewItems,
                                         announcementBanner = activeAnnouncementBanner,
                                         maintenanceMode = remoteAppConfig.maintenanceMode,
                                         onDismissAnnouncement = viewModel::dismissAnnouncementBanner,
+                                        onFocusOmnibox = { omniboxFocusTrigger += 1 },
+                                        onSubmitSearchOrUrl = viewModel::submitOmniboxInput,
+                                        onOpenAiMode = viewModel::openAiMode,
                                         onOpenUrl = { url, title ->
                                             viewModel.loadUrlInActiveTab(url, title, isUserInitiated = true)
                                         },
@@ -448,7 +530,11 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                             viewModel.selectDestination(BrowserDestination.DISCOVER)
                                         },
                                         onOpenDiscoverItem = { item ->
-                                            viewModel.openDiscoverDestination(item, inNewTab = false)
+                                            viewModel.openDiscoverDestination(
+                                                item = item,
+                                                inNewTab = false,
+                                                activity = hostActivity
+                                            )
                                         },
                                         onOpenHistory = {
                                             viewModel.setHistorySheetVisible(true)
@@ -465,32 +551,36 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                         onFindNext = viewModel::findNextMatch,
                                         onCloseFindInPage = { viewModel.toggleFindInPage(false) },
                                         onRetry = viewModel::retryFailedPage,
-                                        onGoHome = { viewModel.goHomeInActiveTab(hostActivity) },
-                                        modifier = Modifier.navigationBarsPadding()
+                                        onGoHome = { viewModel.goHomeInActiveTab(hostActivity) }
                                     )
                                 }
                             }
 
                             BrowserDestination.DISCOVER -> {
-                                DiscoverScreen(
-                                    uiState = discoverUiState,
-                                    filteredItems = discoverItems,
-                                    selectedCategory = selectedDiscoverCategory,
-                                    searchQuery = discoverSearchQuery,
-                                    discoverEnabled = remoteAppConfig.discoverEnabled,
-                                    featuredSectionEnabled = remoteAppConfig.featuredSectionEnabled,
-                                    isRefreshing = isDiscoverRefreshing,
-                                    onSelectCategory = viewModel::selectDiscoverCategory,
-                                    onSearchQueryChange = viewModel::updateDiscoverSearchQuery,
-                                    onClearFilters = viewModel::clearDiscoverFilters,
-                                    onRefresh = viewModel::refreshDiscover,
-                                    onSelectDiscoverItem = { item ->
-                                        viewModel.openDiscoverDetail(item)
-                                    },
-                                    onQuickOpenItem = { item ->
-                                        viewModel.openDiscoverDestination(item, inNewTab = false)
-                                    }
-                                )
+                                if (remoteAppConfig.discoverEnabled) {
+                                    DiscoverScreen(
+                                        uiState = discoverUiState,
+                                        filteredItems = discoverItems,
+                                        selectedCategory = selectedDiscoverCategory,
+                                        searchQuery = discoverSearchQuery,
+                                        featuredSectionEnabled = remoteAppConfig.featuredSectionEnabled,
+                                        isRefreshing = isDiscoverRefreshing,
+                                        onSelectCategory = viewModel::selectDiscoverCategory,
+                                        onSearchQueryChange = viewModel::updateDiscoverSearchQuery,
+                                        onClearFilters = viewModel::clearDiscoverFilters,
+                                        onRefresh = viewModel::refreshDiscover,
+                                        onSelectDiscoverItem = { item ->
+                                            viewModel.openDiscoverDetail(item)
+                                        },
+                                        onQuickOpenItem = { item ->
+                                            viewModel.openDiscoverDestination(
+                                                item = item,
+                                                inNewTab = false,
+                                                activity = hostActivity
+                                            )
+                                        }
+                                    )
+                                }
                             }
 
                             BrowserDestination.DOWNLOADS -> {
@@ -538,16 +628,6 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     },
                                     onToggleDiscoverNotifications = { enabled ->
                                         viewModel.updateDiscoverNotificationsEnabled(enabled)
-                                        if (enabled &&
-                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            !notificationPermissionState.osPermissionGranted
-                                        ) {
-                                            com.example.ads.AdMobManager.suppressNextAppOpen("notification_permission")
-                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    },
-                                    onTogglePromotionalNotifications = { enabled ->
-                                        viewModel.updatePromotionalNotificationsEnabled(enabled)
                                         if (enabled &&
                                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                             !notificationPermissionState.osPermissionGranted
@@ -687,10 +767,18 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                     item = detailItem,
                     onDismiss = { viewModel.openDiscoverDetail(null) },
                     onOpenInBrowser = { item ->
-                        viewModel.openDiscoverDestination(item, inNewTab = false)
+                        viewModel.openDiscoverDestination(
+                            item = item,
+                            inNewTab = false,
+                            activity = hostActivity
+                        )
                     },
                     onOpenInNewTab = { item ->
-                        viewModel.openDiscoverDestination(item, inNewTab = true)
+                        viewModel.openDiscoverDestination(
+                            item = item,
+                            inNewTab = true,
+                            activity = hostActivity
+                        )
                     }
                 )
             }
@@ -736,28 +824,142 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                 )
             }
 
-            pendingSponsoredRewardPrompt?.let {
-                AlertDialog(
-                    onDismissRequest = viewModel::cancelSponsoredRewardPrompt,
-                    title = { Text("Sponsored Post") },
-                    text = { Text("Watch a short video to open this sponsored post") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = { viewModel.confirmWatchSponsoredRewarded(hostActivity) },
-                            modifier = Modifier.testTag("sponsored_reward_watch_button")
-                        ) {
-                            Text("Watch")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = viewModel::cancelSponsoredRewardPrompt,
-                            modifier = Modifier.testTag("sponsored_reward_cancel_button")
-                        ) {
-                            Text("Cancel")
-                        }
+            fullscreenWebView?.let { fsState ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .zIndex(100f)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                (fsState.view.parent as? ViewGroup)?.removeView(fsState.view)
+                                addView(
+                                    fsState.view,
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AtlasWebsiteBottomBar(
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    tabCount: Int,
+    isIncognito: Boolean,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onHome: () -> Unit,
+    onShare: () -> Unit,
+    onOpenTabs: () -> Unit
+) {
+    val bgColor = if (isIncognito) IncognitoSurface else MaterialTheme.colorScheme.surface
+    val activeTint = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
+    val disabledTint = (if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.35f)
+    val dividerColor = if (isIncognito) IncognitoAccent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.outlineVariant
+
+    Surface(
+        color = bgColor,
+        tonalElevation = if (isIncognito) 0.dp else 3.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(52.dp)
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    enabled = canGoBack,
+                    modifier = Modifier.testTag("website_bar_back")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = if (canGoBack) activeTint else disabledTint
+                    )
+                }
+
+                IconButton(
+                    onClick = onForward,
+                    enabled = canGoForward,
+                    modifier = Modifier.testTag("website_bar_forward")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Forward",
+                        tint = if (canGoForward) activeTint else disabledTint
+                    )
+                }
+
+                IconButton(
+                    onClick = onHome,
+                    modifier = Modifier.testTag("website_bar_home")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Home,
+                        contentDescription = "Home",
+                        tint = activeTint
+                    )
+                }
+
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.testTag("website_bar_share")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share",
+                        tint = activeTint
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenTabs)
+                        .testTag("website_bar_tabs")
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .border(
+                                width = 2.dp,
+                                color = if (isIncognito) IncognitoAccent else activeTint,
+                                shape = RoundedCornerShape(6.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (tabCount > 99) "99" else tabCount.toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.5.sp
+                            ),
+                            color = if (isIncognito) IncognitoAccent else activeTint
+                        )
                     }
-                )
+                }
             }
         }
     }
@@ -766,10 +968,14 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
 @Composable
 private fun AtlasBottomNavigationBar(
     current: BrowserDestination,
+    discoverEnabled: Boolean,
     onSelect: (BrowserDestination) -> Unit
 ) {
+    val destinations = remember(discoverEnabled) {
+        BrowserDestination.visibleEntries(discoverEnabled)
+    }
     NavigationBar {
-        BrowserDestination.entries.forEach { dest ->
+        destinations.forEach { dest ->
             val selected = current == dest
             val (selectedIcon, unselectedIcon) = destinationIcons(dest)
             NavigationBarItem(
@@ -781,7 +987,7 @@ private fun AtlasBottomNavigationBar(
                         contentDescription = dest.label
                     )
                 },
-                label = { Text(dest.label, maxLines = 1) },
+                label = { Text(dest.navLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 modifier = Modifier.testTag("bottom_nav_${dest.name.lowercase()}")
             )
         }
@@ -791,11 +997,15 @@ private fun AtlasBottomNavigationBar(
 @Composable
 private fun AtlasNavigationRail(
     current: BrowserDestination,
+    discoverEnabled: Boolean,
     onSelect: (BrowserDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val destinations = remember(discoverEnabled) {
+        BrowserDestination.visibleEntries(discoverEnabled)
+    }
     NavigationRail(modifier = modifier) {
-        BrowserDestination.entries.forEach { dest ->
+        destinations.forEach { dest ->
             val selected = current == dest
             val (selectedIcon, unselectedIcon) = destinationIcons(dest)
             NavigationRailItem(
@@ -807,7 +1017,7 @@ private fun AtlasNavigationRail(
                         contentDescription = dest.label
                     )
                 },
-                label = { Text(dest.label) },
+                label = { Text(dest.navLabel) },
                 modifier = Modifier.testTag("rail_nav_${dest.name.lowercase()}")
             )
         }

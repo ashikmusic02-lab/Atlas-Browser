@@ -18,7 +18,7 @@ data class FirebaseAvailability(
     val hasGoogleWebClientId: Boolean = false,
     val projectId: String? = null,
     val databaseId: String? = null,
-    val statusMessage: String = "Firebase not configured yet"
+    val statusMessage: String = "Sign in to enable"
 )
 
 enum class OperationType(val value: String) {
@@ -97,21 +97,21 @@ class FirebaseClientProvider(context: Context) {
                 hasGoogleWebClientId = false,
                 projectId = null,
                 databaseId = null,
-                statusMessage = "Add google-services.json in app/ to connect Firebase."
+                statusMessage = "Sign in to enable"
             )
             clientId.isNullOrBlank() -> FirebaseAvailability(
                 isConfigured = true,
                 hasGoogleWebClientId = false,
                 projectId = app.options.projectId,
                 databaseId = dbId ?: "(default)",
-                statusMessage = "Firebase connected (${app.options.projectId ?: "project"}); enable Google Sign-In in Firebase Console and re-download google-services.json."
+                statusMessage = "Sign in to enable"
             )
             else -> FirebaseAvailability(
                 isConfigured = true,
                 hasGoogleWebClientId = true,
                 projectId = app.options.projectId,
                 databaseId = dbId ?: "(default)",
-                statusMessage = "Connected to Firebase (${app.options.projectId ?: "project"})"
+                statusMessage = "Account synced"
             )
         }
     }

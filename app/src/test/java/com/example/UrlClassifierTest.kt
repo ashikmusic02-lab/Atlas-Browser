@@ -4,6 +4,7 @@ import com.example.browser.UrlClassifier
 import com.example.data.preferences.SearchEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,5 +55,26 @@ class UrlClassifierTest {
         assertFalse(UrlClassifier.isValidExternalHttpUrl("ftp://example.com/file.zip"))
         assertFalse(UrlClassifier.isValidExternalHttpUrl("https:///missing-host"))
         assertFalse(UrlClassifier.isValidExternalHttpUrl("not a url"))
+    }
+
+    @Test
+    fun rewriteForDesktopMode_rewritesKnownMobileHostsOnly() {
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc",
+            UrlClassifier.rewriteForDesktopMode("https://m.youtube.com/watch?v=abc")
+        )
+        assertEquals(
+            "https://www.facebook.com/atlas",
+            UrlClassifier.rewriteForDesktopMode("https://m.facebook.com/atlas")
+        )
+        assertEquals(
+            "https://x.com/explore",
+            UrlClassifier.rewriteForDesktopMode("https://mobile.twitter.com/explore")
+        )
+        assertEquals(
+            "https://en.wikipedia.org/wiki/Kotlin",
+            UrlClassifier.rewriteForDesktopMode("https://en.m.wikipedia.org/wiki/Kotlin")
+        )
+        assertNull(UrlClassifier.rewriteForDesktopMode("https://www.youtube.com/watch?v=abc"))
     }
 }

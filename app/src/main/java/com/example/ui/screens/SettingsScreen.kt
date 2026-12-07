@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Computer
@@ -74,7 +73,6 @@ fun SettingsScreen(
     onRequestNotificationPermission: () -> Unit,
     onToggleGeneralNotifications: (Boolean) -> Unit,
     onToggleDiscoverNotifications: (Boolean) -> Unit,
-    onTogglePromotionalNotifications: (Boolean) -> Unit,
     onSelectSearchEngine: (SearchEngine) -> Unit,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onToggleJavaScript: (Boolean) -> Unit,
@@ -116,9 +114,13 @@ fun SettingsScreen(
                 }
             }
 
-            // Account & Cloud Sync
+            // Account & Sync
             item {
-                SettingsSectionCard(title = "Account & Cloud Sync") {
+                val syncSubtitle = when (authUiState) {
+                    is AuthUiState.SignedIn -> "Account synced"
+                    else -> "Sign in to enable"
+                }
+                SettingsSectionCard(title = "Account & Sync") {
                     AccountSyncSectionContent(
                         authUiState = authUiState,
                         onGoogleSignIn = onGoogleSignIn,
@@ -127,8 +129,8 @@ fun SettingsScreen(
                     HorizontalDivider(thickness = 0.5.dp)
                     SettingsValueRow(
                         icon = Icons.Default.CloudSync,
-                        title = "Sync Cloud Content",
-                        subtitle = firebaseAvailability.statusMessage,
+                        title = "Sync",
+                        subtitle = syncSubtitle,
                         onClick = onSyncCloud,
                         testTag = "settings_sync_cloud_button"
                     )
@@ -166,19 +168,10 @@ fun SettingsScreen(
                     SettingsSwitchRow(
                         icon = Icons.Default.Explore,
                         title = "Discover Updates",
-                        subtitle = "New curated Discover articles and featured stories",
+                        subtitle = "New stories and featured articles",
                         checked = notificationPreferences.discoverEnabled,
                         onCheckedChange = onToggleDiscoverNotifications,
                         testTag = "setting_notif_discover"
-                    )
-                    HorizontalDivider(thickness = 0.5.dp)
-                    SettingsSwitchRow(
-                        icon = Icons.Default.Campaign,
-                        title = "Promotional Campaigns",
-                        subtitle = "Optional Smart Link campaigns and featured promotions",
-                        checked = notificationPreferences.promotionsEnabled,
-                        onCheckedChange = onTogglePromotionalNotifications,
-                        testTag = "setting_notif_promotions"
                     )
                 }
             }

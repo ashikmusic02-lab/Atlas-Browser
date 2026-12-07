@@ -4,40 +4,61 @@ import com.example.data.repository.DiscoverCategory
 import com.example.data.repository.DiscoverContentSource
 import com.example.data.repository.DiscoverItem
 import com.example.data.repository.DiscoverRepository
-import com.example.data.repository.LocalCuratedDiscoverSource
-import com.example.data.repository.RemoteDiscoverContentSource
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DiscoverRepositoryTest {
 
-    @Test
-    fun localCuratedSource_loadsAllSectionsAndDynamicCategories() = runTest {
-        val repository = DiscoverRepository(LocalCuratedDiscoverSource())
-        val result = repository.loadDiscoverFeed()
+    private fun sampleSource(items: List<DiscoverItem>, categories: List<DiscoverCategory> = emptyList()) =
+        object : DiscoverContentSource {
+            override val sourceName: String = "Cloud Firestore"
+            override suspend fun fetchCategories(): List<DiscoverCategory> = categories
+            override suspend fun fetchDiscoverItems(): List<DiscoverItem> = items
+        }
 
-        assertTrue(result.isSuccess)
-        val feed = result.getOrThrow()
-
-        assertEquals(DiscoverCategory.ALL.id, feed.categories.first().id)
-        assertTrue(feed.categories.size > 2)
-        assertTrue(repository.featuredItems(feed.items).isNotEmpty())
-        assertTrue(repository.trendingItems(feed.items).isNotEmpty())
-        assertTrue(repository.recommendedWebsites(feed.items).isNotEmpty())
-
-        val latest = repository.latestPosts(feed.items)
-        assertEquals(latest.map { it.id }, feed.items.map { it.id })
-        assertTrue(latest.zipWithNext().all { (a, b) -> a.publishedAtMillis >= b.publishedAtMillis })
-        assertTrue(feed.items.all { it.destinationUrl.startsWith("https://") && it.publishedDateLabel.isNotBlank() })
+    private fun sampleItems(): List<DiscoverItem> {
+        val tech = DiscoverCategory(id = "tech", label = "Technology", sortOrder = 1)
+        val science = DiscoverCategory(id = "science", label = "Science", sortOrder = 2)
+        return listOf(
+            DiscoverItem(
+                id = "disc_tech_1",
+                title = "Modern Web Platform Guide",
+                description = "How responsive engines render pages.",
+                destinationUrl = "https://developer.mozilla.org",
+                category = tech,
+                publishedAtMillis = 1_780_000_000_000L,
+                publishedDateLabel = "Just now",
+                sourceName = "MDN",
+                isFeatured = true
+            ),
+            DiscoverItem(
+                id = "disc_science_nasa",
+                title = "NASA Deep Space Update",
+                description = "New telemetry from orbit.",
+                destinationUrl = "https://www.nasa.gov",
+                category = science,
+                publishedAtMillis = 1_779_000_000_000L,
+                publishedDateLabel = "1d ago",
+                sourceName = "NASA",
+                isTrending = true,
+                isRecommendedWebsite = true
+            )
+        )
     }
 
     @Test
     fun filterItems_filtersByCategoryAndSearchQuery() = runTest {
-        val repository = DiscoverRepository(LocalCuratedDiscoverSource())
+        val repository = DiscoverRepository(sampleSource(sampleItems()))
         val feed = repository.loadDiscoverFeed().getOrThrow()
+
+        assertEquals(DiscoverCategory.ALL.id, feed.categories.first().id)
+        assertTrue(repository.featuredItems(feed.items).isNotEmpty())
+        assertTrue(repository.trendingItems(feed.items).isNotEmpty())
+        assertTrue(repository.recommendedWebsites(feed.items).isNotEmpty())
 
         val techCategory = feed.categories.first { it.id == "tech" }
         val techItems = repository.filterItems(
@@ -45,16 +66,14 @@ class DiscoverRepositoryTest {
             selectedCategory = techCategory,
             searchQuery = ""
         )
-        assertTrue(techItems.isNotEmpty())
-        assertTrue(techItems.all { it.category.id == "tech" })
+        assertEquals(listOf("disc_tech_1"), techItems.map { it.id })
 
         val searchMatches = repository.filterItems(
             items = feed.items,
             selectedCategory = DiscoverCategory.ALL,
             searchQuery = "nasa"
         )
-        assertEquals(1, searchMatches.size)
-        assertEquals("disc_science_nasa", searchMatches.first().id)
+        assertEquals(listOf("disc_science_nasa"), searchMatches.map { it.id })
 
         val noMatches = repository.filterItems(
             items = feed.items,
@@ -65,100 +84,72 @@ class DiscoverRepositoryTest {
     }
 
     @Test
-    fun remoteDiscoverSourcePlaceholder_returnsFailureGracefully() = runTest {
-        val remoteSource = RemoteDiscoverContentSource()
-        assertFalse(remoteSource.isConfigured)
-
-        val repository = DiscoverRepository(remoteSource)
-        val result = repository.loadDiscoverFeed()
-
-        assertTrue(result.isFailure)
-    }
-
-    @Test
-    fun repository_supportsCustomRemoteLikeCategoriesWithoutEnumChanges() = runTest {
+    fun repository_supportsCustomRemoteCategoriesWithoutEnumChanges() = runTest {
         val customCategory = DiscoverCategory(id = "ai_policy", label = "AI & Policy", sortOrder = 10)
-        val customSource = object : DiscoverContentSource {
-            override val sourceName: String = "Test Custom Source"
-            override suspend fun fetchCategories(): List<DiscoverCategory> = emptyList()
-            override suspend fun fetchDiscoverItems(): List<DiscoverItem> = listOf(
-                DiscoverItem(
-                    id = "custom_1",
-                    title = "Global Web Standards Report",
-                    description = "Derived category test item",
-                    destinationUrl = "https://www.w3.org",
-                    category = customCategory,
-                    publishedAtMillis = 1775000000000L,
-                    publishedDateLabel = "Apr 1, 2026",
-                    sourceName = "W3C"
+        val repository = DiscoverRepository(
+            sampleSource(
+                listOf(
+                    DiscoverItem(
+                        id = "custom_1",
+                        title = "Global Web Standards Report",
+                        description = "Derived category test item",
+                        destinationUrl = "https://www.w3.org",
+                        category = customCategory,
+                        publishedAtMillis = 1775000000000L,
+                        publishedDateLabel = "Apr 1, 2026",
+                        sourceName = "W3C"
+                    )
                 )
             )
-        }
-
-        val repository = DiscoverRepository(customSource)
+        )
         val feed = repository.loadDiscoverFeed().getOrThrow()
 
         assertTrue(feed.categories.any { it.id == "ai_policy" && it.label == "AI & Policy" })
     }
 
     @Test
-    fun remoteUnconfigured_fallsBackToLocalCuratedSourceWithNotice() = runTest {
-        val remoteSource = object : DiscoverContentSource {
-            override val sourceName: String = "Cloud Firestore"
-            override suspend fun fetchCategories(): List<DiscoverCategory> =
-                error("Should not be called when unconfigured")
-            override suspend fun fetchDiscoverItems(): List<DiscoverItem> =
-                error("Should not be called when unconfigured")
-        }
-
+    fun remoteUnconfigured_returnsFriendlyErrorWithoutCuratedFallback() = runTest {
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
-            remoteSource = remoteSource,
+            remoteSource = sampleSource(emptyList()),
             isRemoteConfigured = { false }
         )
 
-        val feed = repository.loadDiscoverFeed().getOrThrow()
-        assertTrue(feed.isUsingFallback)
-        assertTrue(feed.items.isNotEmpty())
-        assertTrue(!feed.statusNotice.isNullOrBlank())
+        val result = repository.loadDiscoverFeed()
+        assertTrue(result.isFailure)
+        assertEquals("Couldn't load stories. Check your connection.", result.exceptionOrNull()?.message)
     }
 
     @Test
     fun remoteConfiguredSuccess_returnsRemoteFeedWithoutFallback() = runTest {
         val remoteCategory = DiscoverCategory(id = "cloud_news", label = "Cloud News", sortOrder = 1)
-        val remoteSource = object : DiscoverContentSource {
-            override val sourceName: String = "Cloud Firestore"
-            override suspend fun fetchCategories(): List<DiscoverCategory> = listOf(remoteCategory)
-            override suspend fun fetchDiscoverItems(): List<DiscoverItem> = listOf(
-                DiscoverItem(
-                    id = "remote_1",
-                    title = "Cloud Published Guide",
-                    description = "Synced from Firestore.",
-                    destinationUrl = "https://firebase.google.com",
-                    category = remoteCategory,
-                    publishedAtMillis = 1780000000000L,
-                    publishedDateLabel = "May 1, 2026",
-                    sourceName = "Firebase",
-                    isFeatured = true
-                )
-            )
-        }
-
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
-            remoteSource = remoteSource,
+            remoteSource = sampleSource(
+                items = listOf(
+                    DiscoverItem(
+                        id = "remote_1",
+                        title = "Cloud Published Guide",
+                        description = "Synced story.",
+                        destinationUrl = "https://example.org/guide",
+                        category = remoteCategory,
+                        publishedAtMillis = 1780000000000L,
+                        publishedDateLabel = "May 1, 2026",
+                        sourceName = "Atlas",
+                        isFeatured = true
+                    )
+                ),
+                categories = listOf(remoteCategory)
+            ),
             isRemoteConfigured = { true }
         )
 
         val feed = repository.loadDiscoverFeed(forceRefresh = true).getOrThrow()
         assertFalse(feed.isUsingFallback)
-        assertEquals(null, feed.statusNotice)
-        assertEquals("Cloud Firestore", feed.sourceLabel)
+        assertNull(feed.statusNotice)
         assertEquals(listOf("remote_1"), feed.items.map { it.id })
     }
 
     @Test
-    fun remoteConfiguredFailure_fallsBackGracefullyToLocalSource() = runTest {
+    fun remoteConfiguredFailure_returnsFailureWithoutCuratedFallback() = runTest {
         val failingRemote = object : DiscoverContentSource {
             override val sourceName: String = "Cloud Firestore"
             override suspend fun fetchCategories(): List<DiscoverCategory> {
@@ -170,34 +161,25 @@ class DiscoverRepositoryTest {
         }
 
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
             remoteSource = failingRemote,
             isRemoteConfigured = { true }
         )
 
-        val feed = repository.loadDiscoverFeed(forceRefresh = true).getOrThrow()
-        assertTrue(feed.isUsingFallback)
-        assertTrue(feed.items.isNotEmpty())
-        assertTrue(!feed.statusNotice.isNullOrBlank())
+        val result = repository.loadDiscoverFeed(forceRefresh = true)
+        assertTrue(result.isFailure)
+        assertEquals("Couldn't load stories. Check your connection.", result.exceptionOrNull()?.message)
     }
 
     @Test
-    fun remoteConfiguredEmptyPosts_fallsBackToLocalSource() = runTest {
-        val emptyRemote = object : DiscoverContentSource {
-            override val sourceName: String = "Cloud Firestore"
-            override suspend fun fetchCategories(): List<DiscoverCategory> = emptyList()
-            override suspend fun fetchDiscoverItems(): List<DiscoverItem> = emptyList()
-        }
-
+    fun remoteConfiguredEmptyPosts_returnsEmptyFeedWithoutCuratedFallback() = runTest {
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
-            remoteSource = emptyRemote,
+            remoteSource = sampleSource(emptyList()),
             isRemoteConfigured = { true }
         )
 
         val feed = repository.loadDiscoverFeed(forceRefresh = true).getOrThrow()
-        assertTrue(feed.isUsingFallback)
-        assertTrue(feed.items.isNotEmpty())
-        assertTrue(!feed.statusNotice.isNullOrBlank())
+        assertFalse(feed.isUsingFallback)
+        assertTrue(feed.items.isEmpty())
+        assertNull(feed.statusNotice)
     }
 }

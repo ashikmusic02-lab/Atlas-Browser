@@ -1,8 +1,15 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,17 +35,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,33 +56,63 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.ads.AdMobManager
 import com.example.browser.DisplayShortcut
-import com.example.data.local.HistoryEntity
+import com.example.browser.UrlClassifier
+import com.example.data.preferences.SearchEngine
+import com.example.data.repository.ContinueWhereYouLeftEntry
 import com.example.data.repository.DiscoverItem
+import com.example.ui.components.AtlasIcons
+import com.example.ui.components.SearchEngineBadge
 import com.example.ui.components.SiteFavicon
 import com.example.ui.theme.IncognitoAccent
 import com.example.ui.theme.IncognitoMuted
 import com.example.ui.theme.IncognitoOnSurface
 import com.example.ui.theme.IncognitoSurface
-import com.example.ui.theme.IncognitoSurfaceElevated
+import java.io.File
+
+private val BrandBlueLight = Color(0xFF2B5BD7)
+private val BrandBlueDark = Color(0xFF7BA5FF)
+private val GradientTileTopLight = Color(0xFFEEF1FF)
+private val GradientTileBottomLight = Color(0xFFD9E1FF)
+private val SoftBlueBorderLight = Color(0xFFC7D2F6)
+private val GradientTileTopDark = Color(0xFF1E263D)
+private val GradientTileBottomDark = Color(0xFF273252)
+private val SoftBlueBorderDark = Color(0xFF3A4973)
+private val CardTextNavy = Color(0xFF1E293B)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeStartScreen(
     isIncognito: Boolean,
+    searchEngine: SearchEngine,
     shortcuts: List<DisplayShortcut>,
-    recentSites: List<HistoryEntity>,
+    continueWhereYouLeft: List<ContinueWhereYouLeftEntry>,
+    showContinueSection: Boolean = true,
+    screenshotFileFor: (ContinueWhereYouLeftEntry) -> File,
+    aiModeUrl: String?,
+    discoverEnabled: Boolean = true,
     discoverPreview: List<DiscoverItem>,
     announcementBanner: String? = null,
     maintenanceMode: Boolean = false,
     onDismissAnnouncement: () -> Unit = {},
+    onFocusOmnibox: () -> Unit,
+    onSubmitSearchOrUrl: (String) -> Unit,
+    onOpenAiMode: () -> Unit,
     onOpenUrl: (String, String?) -> Unit,
     onOpenNewIncognitoTab: () -> Unit,
     onAddShortcutClick: () -> Unit,
@@ -87,118 +122,174 @@ fun HomeStartScreen(
     onOpenHistory: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (isIncognito) {
+        IncognitoHomeStartView(modifier = modifier)
+        return
+    }
+
+    val context = LocalContext.current
     var editingShortcuts by remember { mutableStateOf(false) }
 
-    val screenBg = if (isIncognito) IncognitoSurface else MaterialTheme.colorScheme.background
-    val primaryText = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onBackground
-    val secondaryText = if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                onSubmitSearchOrUrl(spoken)
+            }
+        }
+    }
+
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val brandAccent = if (isDark) BrandBlueDark else BrandBlueLight
+    val tileTopColor = if (isDark) GradientTileTopDark else GradientTileTopLight
+    val tileBottomColor = if (isDark) GradientTileBottomDark else GradientTileBottomLight
+    val softBorderColor = if (isDark) SoftBlueBorderDark else SoftBlueBorderLight
+    val searchContainerColor = if (isDark) Color(0xFF161F33) else Color.White
+    val pillContainerColor = if (isDark) Color(0xFF161F33) else Color.White
+    val cardTitleColor = if (isDark) MaterialTheme.colorScheme.onSurface else CardTextNavy
+    val primaryText = MaterialTheme.colorScheme.onBackground
+    val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(screenBg),
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Editorial Brand Header
+            // b) Centered Wordmark
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
-                                contentDescription = null,
-                                tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Text(
-                                text = if (isIncognito) "Incognito" else "Atlas",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = primaryText
-                            )
-                        }
-                        Text(
-                            text = if (isIncognito) {
-                                "Private session — activity is not saved"
-                            } else {
-                                "Global web observatory"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = secondaryText
-                        )
-                    }
-
-                    if (!isIncognito) {
-                        AssistChip(
-                            onClick = onOpenNewIncognitoTab,
-                            label = { Text("Incognito") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.VisibilityOff,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            modifier = Modifier.testTag("home_incognito_chip")
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Explore,
+                        contentDescription = null,
+                        tint = brandAccent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Atlas",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = brandAccent
+                    )
                 }
             }
 
-            // Incognito Privacy Notice Card
-            if (isIncognito) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = IncognitoSurfaceElevated,
-                        border = BorderStroke(1.dp, IncognitoAccent.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
+            // c) Rounded Search Box
+            item {
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = searchContainerColor,
+                    border = BorderStroke(1.dp, softBorderColor),
+                    shadowElevation = if (isDark) 0.dp else 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .clickable { onFocusOmnibox() }
+                        .testTag("home_search_box")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 16.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.Top
+                        SearchEngineBadge(searchEngine = searchEngine)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "Search ${searchEngine.displayName} or type URL",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                            color = secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val voiceIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(
+                                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                    )
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to search")
+                                }
+                                AdMobManager.suppressNextAppOpen("voice_search")
+                                try {
+                                    voiceSearchLauncher.launch(voiceIntent)
+                                } catch (_: ActivityNotFoundException) {
+                                    onFocusOmnibox()
+                                }
+                            },
+                            modifier = Modifier.testTag("home_voice_search_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = IncognitoAccent,
-                                modifier = Modifier.size(24.dp)
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = "Voice search",
+                                tint = brandAccent
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "You've gone Incognito",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = IncognitoOnSurface
-                                )
-                                Text(
-                                    text = "Atlas won't save your browsing history, cookies, or site cache once you close all Incognito tabs.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = IncognitoMuted
-                                )
-                            }
                         }
                     }
                 }
             }
 
-            if (!isIncognito && maintenanceMode) {
+            // d) Quick Pill Row: AI Mode (left when enabled) + Incognito (right, or centered when AI Mode hidden)
+            item {
+                val showAiMode = !aiModeUrl.isNullOrBlank()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (showAiMode) Arrangement.SpaceBetween else Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showAiMode) {
+                        HomeActionPill(
+                            label = "AI Mode",
+                            icon = Icons.Default.AutoAwesome,
+                            containerColor = pillContainerColor,
+                            borderColor = softBorderColor,
+                            iconTint = brandAccent,
+                            textColor = cardTitleColor,
+                            onClick = onOpenAiMode,
+                            modifier = Modifier.testTag("home_ai_mode_pill")
+                        )
+                    }
+                    HomeActionPill(
+                        label = "Incognito",
+                        icon = AtlasIcons.Incognito,
+                        containerColor = pillContainerColor,
+                        borderColor = softBorderColor,
+                        iconTint = brandAccent,
+                        textColor = cardTitleColor,
+                        onClick = onOpenNewIncognitoTab,
+                        modifier = Modifier.testTag("home_incognito_pill")
+                    )
+                }
+            }
+
+            if (maintenanceMode) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
@@ -206,18 +297,18 @@ fun HomeStartScreen(
                             .testTag("home_maintenance_banner")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Build,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Scheduled platform maintenance is active. Local browsing remains available.",
+                                text = "Scheduled maintenance is active. Some online features may be temporarily unavailable.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
@@ -226,10 +317,10 @@ fun HomeStartScreen(
                 }
             }
 
-            if (!isIncognito && !announcementBanner.isNullOrBlank()) {
+            if (!announcementBanner.isNullOrBlank()) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
                         modifier = Modifier
@@ -237,7 +328,7 @@ fun HomeStartScreen(
                             .testTag("home_announcement_banner")
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -245,7 +336,7 @@ fun HomeStartScreen(
                                 imageVector = Icons.Default.Campaign,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                             Text(
                                 text = announcementBanner,
@@ -269,32 +360,30 @@ fun HomeStartScreen(
                 }
             }
 
-            // Quick Access Shortcuts Section
+            // e) Quick Access 2x4 Grid (up to 7 shortcuts + "+" tile)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Quick Access",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = primaryText
-                        )
-                        val hasEditableShortcuts = shortcuts.any { !it.isRemote && it.localId != null }
-                        if (hasEditableShortcuts) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val hasEditableShortcuts = shortcuts.any { !it.isRemote && it.localId != null }
+                    if (hasEditableShortcuts && editingShortcuts) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             TextButton(
-                                onClick = { editingShortcuts = !editingShortcuts },
+                                onClick = { editingShortcuts = false },
                                 modifier = Modifier.testTag("toggle_edit_shortcuts_button")
                             ) {
-                                Text(if (editingShortcuts) "Done" else "Edit")
+                                Text("Done")
                             }
                         }
                     }
 
-                    val rows = (shortcuts + listOf<DisplayShortcut?>(null)).chunked(4)
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    val tileShape = RoundedCornerShape(12.dp)
+                    val tileBrush = Brush.verticalGradient(listOf(tileTopColor, tileBottomColor))
+                    val rows = (shortcuts.take(7) + listOf<DisplayShortcut?>(null)).chunked(4)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         rows.forEach { rowItems ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -302,37 +391,38 @@ fun HomeStartScreen(
                             ) {
                                 rowItems.forEach { shortcut ->
                                     if (shortcut == null) {
-                                        // Add Shortcut Tile
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .clip(RoundedCornerShape(16.dp))
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .clickable(onClick = onAddShortcutClick)
                                                 .testTag("add_shortcut_tile")
-                                                .padding(vertical = 6.dp),
+                                                .padding(vertical = 2.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(16.dp),
-                                                color = if (isIncognito) {
-                                                    IncognitoSurfaceElevated
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceVariant
-                                                },
-                                                modifier = Modifier.size(52.dp)
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .shadow(if (isDark) 0.dp else 2.dp, tileShape)
+                                                    .clip(tileShape)
+                                                    .background(tileBrush, tileShape)
+                                                    .border(1.dp, softBorderColor, tileShape),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Add,
-                                                        contentDescription = "Add shortcut",
-                                                        tint = primaryText
-                                                    )
-                                                }
+                                                Icon(
+                                                    imageVector = Icons.Default.Add,
+                                                    contentDescription = "Add shortcut",
+                                                    tint = brandAccent,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
                                             }
-                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Spacer(modifier = Modifier.height(4.dp))
                                             Text(
                                                 text = "Add",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
                                                 color = secondaryText,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -344,7 +434,7 @@ fun HomeStartScreen(
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .clip(RoundedCornerShape(16.dp))
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .combinedClickable(
                                                     onClick = {
                                                         if (!editingShortcuts) {
@@ -353,30 +443,40 @@ fun HomeStartScreen(
                                                     },
                                                     onLongClick = {
                                                         if (shortcuts.any { !it.isRemote && it.localId != null }) {
-                                                            editingShortcuts = true
+                                                            editingShortcuts = !editingShortcuts
                                                         }
                                                     }
                                                 )
                                                 .testTag("shortcut_tile_${shortcut.key}")
-                                                .padding(vertical = 6.dp),
+                                                .padding(vertical = 2.dp),
                                             contentAlignment = Alignment.TopCenter
                                         ) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                SiteFavicon(
-                                                    title = shortcut.title,
-                                                    urlOrHost = shortcut.url,
-                                                    iconUrl = shortcut.iconUrl,
-                                                    accentColor = Color(shortcut.accentHex),
-                                                    size = 52.dp,
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    shadowElevation = 2.dp
-                                                )
-                                                Spacer(modifier = Modifier.height(6.dp))
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .shadow(if (isDark) 0.dp else 2.dp, tileShape)
+                                                        .clip(tileShape)
+                                                        .background(tileBrush, tileShape)
+                                                        .border(1.dp, softBorderColor, tileShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    SiteFavicon(
+                                                        title = shortcut.title,
+                                                        urlOrHost = shortcut.url,
+                                                        iconUrl = shortcut.iconUrl,
+                                                        accentColor = Color(shortcut.accentHex),
+                                                        size = 40.dp,
+                                                        shape = tileShape,
+                                                        iconPadding = 6.dp,
+                                                        drawBackgroundCard = false
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
                                                 Text(
                                                     text = shortcut.title,
                                                     style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontSize = 10.5.sp,
                                                         fontWeight = FontWeight.Medium
                                                     ),
                                                     color = primaryText,
@@ -393,7 +493,7 @@ fun HomeStartScreen(
                                                     modifier = Modifier
                                                         .align(Alignment.TopEnd)
                                                         .padding(end = 6.dp)
-                                                        .size(22.dp)
+                                                        .size(20.dp)
                                                         .clickable { onDeleteShortcut(localShortcutId) }
                                                         .testTag("delete_shortcut_$localShortcutId")
                                                 ) {
@@ -402,7 +502,7 @@ fun HomeStartScreen(
                                                             imageVector = Icons.Default.Close,
                                                             contentDescription = "Remove ${shortcut.title}",
                                                             tint = Color.White,
-                                                            modifier = Modifier.size(14.dp)
+                                                            modifier = Modifier.size(12.dp)
                                                         )
                                                     }
                                                 }
@@ -419,8 +519,8 @@ fun HomeStartScreen(
                 }
             }
 
-            // Recently Visited Strip (hidden in Incognito)
-            if (!isIncognito && recentSites.isNotEmpty()) {
+            // f) Continue where you left
+            if (showContinueSection && continueWhereYouLeft.isNotEmpty()) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -429,8 +529,8 @@ fun HomeStartScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Recently Visited",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Continue where you left",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = primaryText
                             )
                             TextButton(
@@ -447,42 +547,69 @@ fun HomeStartScreen(
                             }
                         }
 
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            items(recentSites, key = { it.id }) { site ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        val cardShape = RoundedCornerShape(16.dp)
+                        val cardBrush = Brush.verticalGradient(listOf(tileTopColor, tileBottomColor))
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(continueWhereYouLeft, key = { it.url }) { entry ->
+                                val previewFile = screenshotFileFor(entry)
+                                val host = UrlClassifier.extractHost(entry.url).ifBlank { entry.url }
+                                Column(
                                     modifier = Modifier
-                                        .width(164.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onOpenUrl(site.url, site.title) }
-                                        .testTag("recent_site_card_${site.id}")
+                                        .width(150.dp)
+                                        .clip(cardShape)
+                                        .background(cardBrush, cardShape)
+                                        .border(1.dp, softBorderColor, cardShape)
+                                        .clickable { onOpenUrl(entry.url, entry.title) }
+                                        .testTag("continue_left_card_${entry.url.hashCode()}")
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(84.dp)
+                                            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
                                     ) {
-                                        SiteFavicon(
-                                            title = site.title,
-                                            urlOrHost = site.url,
-                                            size = 34.dp,
-                                            shape = RoundedCornerShape(10.dp),
-                                            iconPadding = 5.dp
+                                        AsyncImage(
+                                            model = ImageRequest.Builder(context)
+                                                .data(previewFile)
+                                                .crossfade(true)
+                                                .build(),
+                                            contentDescription = entry.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = site.title,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                    }
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                lineHeight = 15.sp
+                                            ),
+                                            color = cardTitleColor,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            SiteFavicon(
+                                                title = entry.title,
+                                                urlOrHost = entry.url,
+                                                iconUrl = entry.faviconUrl,
+                                                size = 14.dp,
+                                                shape = RoundedCornerShape(4.dp),
+                                                iconPadding = 1.dp
                                             )
                                             Text(
-                                                text = site.host,
-                                                style = MaterialTheme.typography.bodySmall,
+                                                text = host,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                                 color = secondaryText,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -496,10 +623,10 @@ fun HomeStartScreen(
                 }
             }
 
-            // Discover Preview Section
-            if (discoverPreview.isNotEmpty()) {
+            // g) Discover Preview Section (no ad banner, clean uniform 16:9 big cards)
+            if (discoverEnabled && discoverPreview.isNotEmpty()) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -507,7 +634,7 @@ fun HomeStartScreen(
                         ) {
                             Text(
                                 text = "Discover",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = primaryText
                             )
                             TextButton(
@@ -524,189 +651,104 @@ fun HomeStartScreen(
                             }
                         }
 
-                        val lead = discoverPreview.first()
-                        Card(
-                            onClick = { onOpenDiscoverItem(lead) },
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surface
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isIncognito) IncognitoAccent.copy(alpha = 0.25f) else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("home_discover_lead_card")
-                        ) {
-                            Column {
-                                if (lead.localArtworkRes != null || !lead.thumbnailUrl.isNullOrBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(150.dp)
-                                    ) {
-                                        DiscoverThumbnail(
-                                            item = lead,
-                                            height = 150.dp,
-                                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(
-                                                    Brush.verticalGradient(
-                                                        colors = listOf(
-                                                            Color.Transparent,
-                                                            Color.Black.copy(alpha = 0.55f)
-                                                        )
-                                                    )
-                                                )
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(12.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = MaterialTheme.colorScheme.primary
-                                            ) {
-                                                Text(
-                                                    text = lead.category.label.uppercase(),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                            if (lead.isSponsored) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = MaterialTheme.colorScheme.secondaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = "Sponsored",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (lead.isSponsored && lead.localArtworkRes == null && lead.thumbnailUrl.isNullOrBlank()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer
-                                        ) {
-                                            Text(
-                                                text = "Sponsored",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = lead.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = primaryText
-                                    )
-                                    Text(
-                                        text = lead.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = secondaryText,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${lead.sourceName} · ${lead.publishedDateLabel}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-
-                        discoverPreview.drop(1).take(2).forEach { item ->
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isIncognito) IncognitoAccent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { onOpenDiscoverItem(item) }
-                                    .testTag("home_discover_card_${item.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (item.localArtworkRes != null || !item.thumbnailUrl.isNullOrBlank()) {
-                                        Box(modifier = Modifier.size(64.dp)) {
-                                            DiscoverThumbnail(
-                                                item = item,
-                                                height = 64.dp,
-                                                shape = RoundedCornerShape(12.dp)
-                                            )
-                                        }
-                                    }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = item.sourceName,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (item.isSponsored) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = MaterialTheme.colorScheme.secondaryContainer
-                                                ) {
-                                                    Text(
-                                                        text = "Sponsored",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = primaryText,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
+                        discoverPreview.take(3).forEach { item ->
+                            DiscoverArticleCard(
+                                item = item,
+                                onClick = { onOpenDiscoverItem(item) },
+                                onQuickOpen = { onOpenDiscoverItem(item) },
+                                isIncognito = false
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    containerColor: Color,
+    borderColor: Color,
+    iconTint: Color,
+    textColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .wrapContentWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(17.dp),
+            color = containerColor,
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier.height(34.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncognitoHomeStartView(
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(IncognitoSurface)
+            .padding(horizontal = 28.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Icon(
+                imageVector = AtlasIcons.Incognito,
+                contentDescription = "Incognito",
+                tint = IncognitoAccent,
+                modifier = Modifier.size(64.dp)
+            )
+            Text(
+                text = "You've gone Incognito",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = IncognitoOnSurface,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = "History, cookies and form data are not saved after you close incognito tabs.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = IncognitoMuted,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }

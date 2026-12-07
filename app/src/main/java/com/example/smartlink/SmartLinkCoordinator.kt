@@ -20,7 +20,8 @@ sealed interface SmartLinkAction {
         val titleHint: String?,
         val linkId: String,
         val campaignName: String?,
-        val isDeferred: Boolean
+        val isDeferred: Boolean,
+        val showAd: Boolean = false
     ) : SmartLinkAction
     data class ShowNotice(val notice: SmartLinkNotice) : SmartLinkAction
 }
@@ -52,7 +53,7 @@ class SmartLinkCoordinator(
 
     suspend fun handleIncomingUrl(url: String): SmartLinkAction {
         val parsed = parseSmartLink(url) ?: return SmartLinkAction.OpenStandardUrl(url)
-        return resolveByIdWithDedupe(parsed.linkId)
+        return resolveByIdWithDedupe(parsed.linkId, fallbackStandardUrl = url)
     }
 
     suspend fun openSmartLinkById(linkId: String): SmartLinkAction {
@@ -61,8 +62,8 @@ class SmartLinkCoordinator(
             return SmartLinkAction.ShowNotice(
                 SmartLinkNotice(
                     linkId = cleanId,
-                    title = "Invalid Smart Link",
-                    message = "This Smart Link is invalid or is no longer available.",
+                    title = "Invalid Link",
+                    message = "This link is invalid or is no longer available.",
                     canRetry = false
                 )
             )
@@ -70,7 +71,10 @@ class SmartLinkCoordinator(
         return resolveByIdWithDedupe(cleanId)
     }
 
-    private suspend fun resolveByIdWithDedupe(linkId: String): SmartLinkAction {
+    private suspend fun resolveByIdWithDedupe(
+        linkId: String,
+        fallbackStandardUrl: String? = null
+    ): SmartLinkAction {
         val now = clockMillis()
         val previousTime = recentDispatches[linkId]
         if (previousTime != null && (now - previousTime) < duplicateWindowMs) {
@@ -89,7 +93,11 @@ class SmartLinkCoordinator(
                 source = SmartLinkOpenSource.APP_LINK,
                 eventToken = "${nonce}_app_${seq}"
             )
-            mapResolutionToAction(resolution, isDeferred = false)
+            mapResolutionToAction(
+                resolution = resolution,
+                isDeferred = false,
+                fallbackStandardUrl = fallbackStandardUrl
+            )
         } finally {
             inFlightLinks.remove(linkId)
         }
@@ -181,7 +189,8 @@ class SmartLinkCoordinator(
 
     private fun mapResolutionToAction(
         resolution: SmartLinkResolutionResult,
-        isDeferred: Boolean
+        isDeferred: Boolean,
+        fallbackStandardUrl: String? = null
     ): SmartLinkAction {
         val destination = resolution.originalUrl
         if (resolution.status == SmartLinkResolutionStatus.ACTIVE && !destination.isNullOrBlank()) {
@@ -190,34 +199,38 @@ class SmartLinkCoordinator(
                 titleHint = resolution.postTitle,
                 linkId = resolution.linkId,
                 campaignName = resolution.campaignName,
-                isDeferred = isDeferred
+                isDeferred = isDeferred,
+                showAd = resolution.showAd
             )
+        }
+
+        if (resolution.status == SmartLinkResolutionStatus.UNCONFIGURED) {
+            return if (!fallbackStandardUrl.isNullOrBlank()) {
+                SmartLinkAction.OpenStandardUrl(fallbackStandardUrl)
+            } else {
+                SmartLinkAction.IgnoredDuplicate(resolution.linkId)
+            }
         }
 
         val (title, defaultMessage, canRetry) = when (resolution.status) {
             SmartLinkResolutionStatus.EXPIRED -> Triple(
-                "Smart Link Expired",
-                "This Smart Link has expired and can no longer be opened.",
+                "Link Expired",
+                "This link has expired and can no longer be opened.",
                 false
             )
             SmartLinkResolutionStatus.DISABLED -> Triple(
-                "Smart Link Paused",
-                "This Smart Link has been disabled by its publisher.",
+                "Link Unavailable",
+                "This link has been disabled by its publisher.",
                 false
             )
             SmartLinkResolutionStatus.NETWORK_ERROR -> Triple(
                 "Connection Needed",
-                "Check your internet connection and try opening this Smart Link again.",
+                "Check your internet connection and try opening this link again.",
                 true
             )
-            SmartLinkResolutionStatus.UNCONFIGURED -> Triple(
-                "Smart Links Not Connected",
-                "Firebase is not configured in this build yet. Regular web browsing continues normally.",
-                false
-            )
             else -> Triple(
-                "Invalid Smart Link",
-                "This Smart Link is invalid or is no longer available.",
+                "Invalid Link",
+                "This link is invalid or is no longer available.",
                 false
             )
         }

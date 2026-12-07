@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicInteger
 
 data class AppOpenTimingState(
@@ -110,12 +111,16 @@ object AdMobManager {
     )
     internal val effectiveAdConfig: StateFlow<RemoteAppConfig> = _effectiveAdConfig.asStateFlow()
 
+    @Volatile
+    private var resumedActivityRef: WeakReference<Activity>? = null
+
     private var interstitialAd: InterstitialAd? = null
     private var interstitialLoadedAtMs: Long = 0L
     private var interstitialLoading = false
     private var interstitialFailedAttempts = 0
     private var interstitialWaitingResume = false
     private var interstitialRetryJob: Job? = null
+    private var pendingInterstitialWaiter: ((InterstitialAd?) -> Unit)? = null
 
     private var rewardedAd: RewardedAd? = null
     private var rewardedLoadedAtMs: Long = 0L
@@ -185,8 +190,17 @@ object AdMobManager {
                     }
                 }
 
-                override fun onActivityResumed(activity: Activity) = Unit
-                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivityResumed(activity: Activity) {
+                    if (activity is MainActivity) {
+                        resumedActivityRef = WeakReference(activity)
+                    }
+                }
+
+                override fun onActivityPaused(activity: Activity) {
+                    if (resumedActivityRef?.get() === activity) {
+                        resumedActivityRef = null
+                    }
+                }
 
                 override fun onActivityStopped(activity: Activity) {
                     if (startedActivityCount > 0) {
@@ -198,9 +212,18 @@ object AdMobManager {
                 }
 
                 override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-                override fun onActivityDestroyed(activity: Activity) = Unit
+                override fun onActivityDestroyed(activity: Activity) {
+                    if (resumedActivityRef?.get() === activity) {
+                        resumedActivityRef = null
+                    }
+                }
             }
         )
+    }
+
+    fun currentResumedActivity(): Activity? {
+        val act = resumedActivityRef?.get() ?: return null
+        return act.takeIf { !it.isFinishing && !it.isDestroyed }
     }
 
     fun setAppOpenBridge(bridge: AppOpenBridge?) {
@@ -280,6 +303,9 @@ object AdMobManager {
 
     fun onAppResumed(context: Context) {
         appContext = context.applicationContext
+        if (context is MainActivity) {
+            resumedActivityRef = WeakReference(context)
+        }
         if (interstitialWaitingResume) {
             interstitialWaitingResume = false
             interstitialFailedAttempts = 0
@@ -353,6 +379,9 @@ object AdMobManager {
                     interstitialWaitingResume = false
                     adLoadSuccessCount.incrementAndGet()
                     debugLog("interstitial_loaded")
+                    val waiter = pendingInterstitialWaiter
+                    pendingInterstitialWaiter = null
+                    waiter?.invoke(ad)
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
@@ -361,6 +390,9 @@ object AdMobManager {
                     interstitialLoadedAtMs = 0L
                     interstitialFailedAttempts++
                     adLoadFailureCount.incrementAndGet()
+                    val waiter = pendingInterstitialWaiter
+                    pendingInterstitialWaiter = null
+                    waiter?.invoke(null)
                     val delayMs = AdPolicyEngine.nextBackoffDelayMs(interstitialFailedAttempts)
                     if (delayMs != null) {
                         debugLog(
@@ -385,12 +417,13 @@ object AdMobManager {
 
     fun tryShowInterstitialIfReady(
         activity: Activity,
-        lastFullScreenAtMs: Long,
+        lastInterstitialShownAtMs: Long,
         fullScreenTimestampsMs: List<Long>,
         reason: String,
         onAdShown: (shownAtMs: Long) -> Unit,
         onAdDismissed: () -> Unit
     ): Boolean {
+        if (activity.isFinishing || activity.isDestroyed) return false
         val config = _effectiveAdConfig.value
         if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.interstitialEnabled) {
             debugLog("interstitial_skipped", "reason=disabled_or_unverified break=$reason")
@@ -401,9 +434,9 @@ object AdMobManager {
             return false
         }
         val nowMs = System.currentTimeMillis()
-        if (!AdPolicyEngine.canShowFullScreenAd(
+        if (!AdPolicyEngine.canShowInterstitial(
                 nowMs = nowMs,
-                lastFullScreenAtMs = lastFullScreenAtMs,
+                lastInterstitialShownAtMs = lastInterstitialShownAtMs,
                 timestampsMs = fullScreenTimestampsMs,
                 minIntervalSeconds = config.minimumInterstitialInterval
             )
@@ -415,6 +448,7 @@ object AdMobManager {
         val ad = interstitialAd
         if (ad == null) {
             debugLog("interstitial_skipped", "reason=not_preloaded break=$reason")
+            preloadInterstitialIfNeeded()
             return false
         }
         if (AdPolicyEngine.isAdExpired(
@@ -430,8 +464,182 @@ object AdMobManager {
             return false
         }
 
+        showInterstitialAdNow(
+            ad = ad,
+            activity = activity,
+            reason = reason,
+            onAdShown = onAdShown,
+            onCompleted = { onAdDismissed() }
+        )
+        return true
+    }
+
+    /**
+     * Attempts to show a preloaded interstitial immediately; if none is ready yet and all safety
+     * checks pass, waits up to [timeoutMs] (default 1 second) for an in-flight/triggered load
+     * before proceeding without blocking the user.
+     */
+    fun showInterstitialOrWaitThenOpen(
+        activity: Activity?,
+        lastInterstitialShownAtMs: Long,
+        fullScreenTimestampsMs: List<Long>,
+        reason: String,
+        timeoutMs: Long = 1_000L,
+        canStillShow: () -> Boolean = { true },
+        onAdShown: (shownAtMs: Long) -> Unit,
+        onProceed: (adWasShown: Boolean) -> Unit
+    ) {
+        mainScope.launch {
+            var completed = false
+            fun proceedOnce(adWasShown: Boolean) {
+                if (!completed) {
+                    completed = true
+                    onProceed(adWasShown)
+                }
+            }
+
+            val targetActivity = (activity ?: currentResumedActivity())
+                ?.takeIf { !it.isFinishing && !it.isDestroyed }
+            val config = _effectiveAdConfig.value
+            val nowMs = System.currentTimeMillis()
+
+            if (targetActivity == null ||
+                !_isSdkReady.value ||
+                !_consentGranted.value ||
+                !config.adsEnabled ||
+                !config.interstitialEnabled ||
+                isShowingFullScreenAd ||
+                !canStillShow() ||
+                !AdPolicyEngine.canShowInterstitial(
+                    nowMs = nowMs,
+                    lastInterstitialShownAtMs = lastInterstitialShownAtMs,
+                    timestampsMs = fullScreenTimestampsMs,
+                    minIntervalSeconds = config.minimumInterstitialInterval
+                )
+            ) {
+                debugLog("interstitial_wait_skipped", "reason=ineligible break=$reason")
+                proceedOnce(false)
+                return@launch
+            }
+
+            val cachedAd = interstitialAd
+            if (cachedAd != null &&
+                !AdPolicyEngine.isAdExpired(
+                    interstitialLoadedAtMs,
+                    nowMs,
+                    AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
+                )
+            ) {
+                showInterstitialAdNow(
+                    ad = cachedAd,
+                    activity = targetActivity,
+                    reason = reason,
+                    onAdShown = onAdShown,
+                    onCompleted = { adDisplayed -> proceedOnce(adDisplayed) }
+                )
+                return@launch
+            }
+
+            if (cachedAd != null) {
+                interstitialAd = null
+                interstitialLoadedAtMs = 0L
+            }
+
+            // Cancel any stale waiter before registering this one
+            pendingInterstitialWaiter?.invoke(null)
+            pendingInterstitialWaiter = null
+
+            interstitialWaitingResume = false
+            preloadInterstitialIfNeeded()
+
+            if (!interstitialLoading && interstitialAd == null) {
+                debugLog("interstitial_wait_aborted", "reason=cannot_start_load break=$reason")
+                proceedOnce(false)
+                return@launch
+            }
+
+            // Edge case: load finished synchronously inside preloadInterstitialIfNeeded
+            val immediateLoaded = interstitialAd
+            if (immediateLoaded != null && canStillShow() && !targetActivity.isFinishing && !targetActivity.isDestroyed) {
+                showInterstitialAdNow(
+                    ad = immediateLoaded,
+                    activity = targetActivity,
+                    reason = reason,
+                    onAdShown = onAdShown,
+                    onCompleted = { adDisplayed -> proceedOnce(adDisplayed) }
+                )
+                return@launch
+            }
+
+            var timeoutJob: Job? = null
+            val waiter: (InterstitialAd?) -> Unit = { loadedAd ->
+                timeoutJob?.cancel()
+                if (!completed) {
+                    val liveActivity = targetActivity.takeIf { !it.isFinishing && !it.isDestroyed }
+                    val latestConfig = _effectiveAdConfig.value
+                    val checkNow = System.currentTimeMillis()
+                    val stillEligible = loadedAd != null &&
+                        liveActivity != null &&
+                        _isSdkReady.value &&
+                        _consentGranted.value &&
+                        latestConfig.adsEnabled &&
+                        latestConfig.interstitialEnabled &&
+                        !isShowingFullScreenAd &&
+                        canStillShow() &&
+                        AdPolicyEngine.canShowInterstitial(
+                            nowMs = checkNow,
+                            lastInterstitialShownAtMs = lastInterstitialShownAtMs,
+                            timestampsMs = fullScreenTimestampsMs,
+                            minIntervalSeconds = latestConfig.minimumInterstitialInterval
+                        )
+                    if (stillEligible) {
+                        showInterstitialAdNow(
+                            ad = loadedAd,
+                            activity = liveActivity,
+                            reason = reason,
+                            onAdShown = onAdShown,
+                            onCompleted = { adDisplayed -> proceedOnce(adDisplayed) }
+                        )
+                    } else {
+                        debugLog("interstitial_wait_proceed_direct", "reason=load_failed_or_ineligible break=$reason")
+                        proceedOnce(false)
+                    }
+                }
+            }
+            pendingInterstitialWaiter = waiter
+
+            timeoutJob = mainScope.launch {
+                delay(timeoutMs.coerceAtLeast(100L))
+                if (pendingInterstitialWaiter === waiter) {
+                    pendingInterstitialWaiter = null
+                }
+                if (!completed) {
+                    debugLog("interstitial_wait_timeout", "timeoutMs=$timeoutMs break=$reason")
+                    proceedOnce(false)
+                }
+            }
+        }
+    }
+
+    private fun showInterstitialAdNow(
+        ad: InterstitialAd,
+        activity: Activity,
+        reason: String,
+        onAdShown: (shownAtMs: Long) -> Unit,
+        onCompleted: (adDisplayed: Boolean) -> Unit
+    ) {
+        var didShow = false
+        var finished = false
+        fun finishOnce(adDisplayed: Boolean) {
+            if (!finished) {
+                finished = true
+                onCompleted(adDisplayed)
+            }
+        }
+
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
+                didShow = true
                 isShowingFullScreenAd = true
                 adImpressionsCount.incrementAndGet()
                 val shownAt = System.currentTimeMillis()
@@ -441,24 +649,27 @@ object AdMobManager {
 
             override fun onAdDismissedFullScreenContent() {
                 isShowingFullScreenAd = false
-                interstitialAd = null
-                interstitialLoadedAtMs = 0L
+                if (interstitialAd === ad) {
+                    interstitialAd = null
+                    interstitialLoadedAtMs = 0L
+                }
                 debugLog("interstitial_dismissed", "break=$reason")
-                onAdDismissed()
+                finishOnce(didShow)
                 preloadInterstitialIfNeeded()
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
                 isShowingFullScreenAd = false
-                interstitialAd = null
-                interstitialLoadedAtMs = 0L
+                if (interstitialAd === ad) {
+                    interstitialAd = null
+                    interstitialLoadedAtMs = 0L
+                }
                 debugLog("interstitial_failed_to_show", "code=${adError.code} msg=${adError.message}")
-                onAdDismissed()
+                finishOnce(false)
                 preloadInterstitialIfNeeded()
             }
         }
         ad.show(activity)
-        return true
     }
 
     private fun preloadRewardedIfNeeded() {
@@ -831,6 +1042,9 @@ object AdMobManager {
     private fun clearInterstitialPreload() {
         interstitialRetryJob?.cancel()
         interstitialRetryJob = null
+        val waiter = pendingInterstitialWaiter
+        pendingInterstitialWaiter = null
+        waiter?.invoke(null)
         interstitialAd = null
         interstitialLoadedAtMs = 0L
         interstitialFailedAttempts = 0

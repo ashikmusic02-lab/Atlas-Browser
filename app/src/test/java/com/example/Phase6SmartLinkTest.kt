@@ -112,7 +112,8 @@ class Phase6SmartLinkTest {
                 originalUrl = "https://developer.android.com/jetpack/compose",
                 postTitle = "Compose Smart Link Post",
                 campaignName = "Spring Launch",
-                category = "Engineering"
+                category = "Engineering",
+                showAd = true
             )
         }
         val coordinator = buildCoordinator(resolver = resolver)
@@ -126,6 +127,7 @@ class Phase6SmartLinkTest {
         assertEquals("AbC123_xyz89", nav.linkId)
         assertEquals("Spring Launch", nav.campaignName)
         assertFalse(nav.isDeferred)
+        assertTrue(nav.showAd)
         assertEquals(SmartLinkOpenSource.APP_LINK, resolver.calls.single().second)
 
         // Also supports Firebase Hosting default web.app domain for a different link ID
@@ -226,7 +228,7 @@ class Phase6SmartLinkTest {
         // 1) Unknown / invalid Smart Link ID on Smart Link domain returns safe notice
         val invalidAction = coordinator.handleIncomingUrl("https://links.atlasbrowser.test/s/Missing_Id99")
         assertTrue(invalidAction is SmartLinkAction.ShowNotice)
-        assertEquals("Invalid Smart Link", (invalidAction as SmartLinkAction.ShowNotice).notice.title)
+        assertEquals("Invalid Link", (invalidAction as SmartLinkAction.ShowNotice).notice.title)
 
         // 2) Unrelated website that happens to have /s/... path must NOT be hijacked as a Smart Link
         val normalSiteAction = coordinator.handleIncomingUrl("https://news.ycombinator.com/s/AbC123_xyz89")
@@ -266,12 +268,12 @@ class Phase6SmartLinkTest {
 
         val expiredAction = coordinator.handleIncomingUrl("https://links.atlasbrowser.test/s/Expired_1234")
         assertTrue(expiredAction is SmartLinkAction.ShowNotice)
-        assertEquals("Smart Link Expired", (expiredAction as SmartLinkAction.ShowNotice).notice.title)
+        assertEquals("Link Expired", (expiredAction as SmartLinkAction.ShowNotice).notice.title)
         assertFalse(expiredAction.notice.canRetry)
 
         val disabledAction = coordinator.handleIncomingUrl("https://links.atlasbrowser.test/s/Disabled_567")
         assertTrue(disabledAction is SmartLinkAction.ShowNotice)
-        assertEquals("Smart Link Paused", (disabledAction as SmartLinkAction.ShowNotice).notice.title)
+        assertEquals("Link Unavailable", (disabledAction as SmartLinkAction.ShowNotice).notice.title)
         assertFalse(disabledAction.notice.canRetry)
     }
 
@@ -405,7 +407,8 @@ class Phase6SmartLinkTest {
                 "active" to true,
                 "destinationUrl" to "https://example.org/landing?ref=atlas",
                 "title" to "Launch Offer",
-                "campaignId" to "spring_2026"
+                "campaignId" to "spring_2026",
+                "showAd" to true
             )
         )
         assertEquals(SmartLinkResolutionStatus.ACTIVE, active.status)
@@ -413,6 +416,7 @@ class Phase6SmartLinkTest {
         assertEquals("https://example.org/landing?ref=atlas", active.originalUrl)
         assertEquals("Launch Offer", active.postTitle)
         assertEquals("spring_2026", active.campaignName)
+        assertTrue(active.showAd)
 
         val activeWithoutCampaign = FirebaseSmartLinkRepository.mapSmartLinkDocument(
             requestedLinkId = "doc_slug_2",
@@ -425,6 +429,7 @@ class Phase6SmartLinkTest {
         )
         assertEquals(SmartLinkResolutionStatus.ACTIVE, activeWithoutCampaign.status)
         assertNull(activeWithoutCampaign.campaignName)
+        assertFalse(activeWithoutCampaign.showAd)
 
         val disabled = FirebaseSmartLinkRepository.mapSmartLinkDocument(
             requestedLinkId = "doc_slug_3",
@@ -472,5 +477,26 @@ class Phase6SmartLinkTest {
             error = IOException("Connection reset")
         )
         assertEquals(SmartLinkResolutionStatus.NETWORK_ERROR, ioError.status)
+    }
+
+    @Test
+    fun unconfiguredSmartLinks_openStandardUrlSilentlyWithoutDeveloperDialog() = runTest {
+        val resolver = FakeSmartLinkResolver { linkId, _, _ ->
+            SmartLinkResolutionResult(
+                status = SmartLinkResolutionStatus.UNCONFIGURED,
+                linkId = linkId
+            )
+        }
+        val coordinator = buildCoordinator(resolver = resolver)
+
+        val directClick = coordinator.handleIncomingUrl("https://links.atlasbrowser.test/s/Unconf_01")
+        assertTrue(directClick is SmartLinkAction.OpenStandardUrl)
+        assertEquals(
+            "https://links.atlasbrowser.test/s/Unconf_01",
+            (directClick as SmartLinkAction.OpenStandardUrl).url
+        )
+
+        val notificationClick = coordinator.openSmartLinkById("Unconf_02")
+        assertTrue(notificationClick is SmartLinkAction.IgnoredDuplicate)
     }
 }

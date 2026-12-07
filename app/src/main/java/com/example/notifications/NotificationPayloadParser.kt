@@ -134,7 +134,7 @@ object NotificationPayloadParser {
 
         if (rawActive == "false" || rawActive == "0") {
             return NotificationTapTarget.InvalidOrInactive(
-                reason = "This notification campaign is no longer active.",
+                reason = "This notification is no longer active.",
                 notificationId = notificationId
             )
         }
@@ -157,7 +157,7 @@ object NotificationPayloadParser {
                 )
             } else {
                 NotificationTapTarget.InvalidOrInactive(
-                    reason = "That notification contains an invalid Smart Link.",
+                    reason = "That notification contains an invalid link.",
                     notificationId = notificationId
                 )
             }

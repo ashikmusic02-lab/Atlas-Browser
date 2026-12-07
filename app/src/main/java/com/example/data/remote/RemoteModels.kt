@@ -28,6 +28,9 @@ data class DiscoverPostRemote(
     val recommendedWebsite: Boolean = false,
     val sponsored: Boolean = false,
     val sortOrder: Long = 0L,
+    val startsAt: Timestamp? = null,
+    val expiresAt: Timestamp? = null,
+    val countries: List<String> = emptyList(),
     @ServerTimestamp val publishedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -77,6 +80,7 @@ data class SmartLinkRemote(
     val destinationUrl: String = "",
     val campaignId: String? = null,
     val active: Boolean = false,
+    val showAd: Boolean = false,
     val fallbackUrl: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -105,10 +109,14 @@ data class RemoteAppConfig(
     val bannerEnabled: Boolean = true,
     val interstitialEnabled: Boolean = true,
     val rewardedEnabled: Boolean = true,
-    val homeBannerEnabled: Boolean = true,
-    val discoverBannerEnabled: Boolean = true,
+    val homeBannerEnabled: Boolean = false,
+    val discoverBannerEnabled: Boolean = false,
     val interstitialFrequency: Long = 3L,
     val minimumInterstitialInterval: Long = 60L,
+    val sponsoredTapInterstitialEnabled: Boolean = true,
+    val aiModeEnabled: Boolean = false,
+    val aiModeUrl: String? = null,
+    val showContinueSection: Boolean = true,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

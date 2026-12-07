@@ -51,10 +51,10 @@ object NotificationChannelManager {
             },
             NotificationChannel(
                 NotificationType.CHANNEL_PROMOTIONS,
-                "Promotional & Campaign Alerts",
+                "Featured Updates",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Optional Smart Link campaigns and featured announcements."
+                description = "Optional featured announcements and highlights."
             }
         )
         manager.createNotificationChannels(channels)

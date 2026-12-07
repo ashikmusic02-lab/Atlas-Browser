@@ -451,7 +451,7 @@ class Phase7NotificationsTest {
         val settingsText = resolveRepoFile("app/src/main/java/com/example/ui/screens/SettingsScreen.kt").readText()
         assertTrue(settingsText.contains("setting_notif_general"))
         assertTrue(settingsText.contains("setting_notif_discover"))
-        assertTrue(settingsText.contains("setting_notif_promotions"))
+        assertFalse(settingsText.contains("setting_notif_promotions"))
         assertTrue(settingsText.contains("setting_notification_permission"))
 
         val appUiText = resolveRepoFile("app/src/main/java/com/example/ui/AtlasBrowserApp.kt").readText()

@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Y Combinator / Hacker News orange square -->
+    <path
+        android:fillColor="#FF6600"
+        android:pathData="M4,2h16A2,2 0,0 1,22 4v16A2,2 0,0 1,20 22H4A2,2 0,0 1,2 20V4A2,2 0,0 1,4 2z" />
+    <!-- Crisp white Y -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M7.3,6.2h2.25L12,11.3l2.45,-5.1h2.25l-3.7,6.95V18h-2v-4.85L7.3,6.2z" />
+</vector>

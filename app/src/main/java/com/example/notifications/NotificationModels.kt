@@ -28,7 +28,7 @@ enum class NotificationTopic(
     ),
     PROMOTIONS(
         topicName = "promotions",
-        title = "Promotional & Smart Link Campaigns",
+        title = "Featured Updates & Highlights",
         defaultOptIn = false
     );
 

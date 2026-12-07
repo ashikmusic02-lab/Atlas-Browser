@@ -11,7 +11,6 @@ import com.example.data.repository.DiscoverContentSource
 import com.example.data.repository.DiscoverItem
 import com.example.data.repository.DiscoverRepository
 import com.example.data.repository.DiscoverUiState
-import com.example.data.repository.LocalCuratedDiscoverSource
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -147,7 +146,6 @@ class Phase5AdminSyncTest {
     fun scenarios1And2_adminCreatesAndPublishesPost_androidRetrievesAndDisplaysIt() = runTest {
         val backend = FakeSharedFirebaseBackend()
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
             remoteSource = backend,
             isRemoteConfigured = { true }
         )
@@ -211,7 +209,6 @@ class Phase5AdminSyncTest {
     fun scenarios3And4_adminEditsPost_androidDisplaysUpdatedInfoAfterSync() = runTest {
         val backend = FakeSharedFirebaseBackend()
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
             remoteSource = backend,
             isRemoteConfigured = { true }
         )
@@ -258,7 +255,6 @@ class Phase5AdminSyncTest {
     fun scenarios5And6_adminUnpublishesPost_androidStopsDisplayingUnpublishedPost() = runTest {
         val backend = FakeSharedFirebaseBackend()
         val repository = DiscoverRepository(
-            contentSource = LocalCuratedDiscoverSource(),
             remoteSource = backend,
             isRemoteConfigured = { true }
         )
@@ -450,5 +446,85 @@ class Phase5AdminSyncTest {
         assertTrue(rulesText.contains("allow read: if isAdmin() || resource.data.published == true;"))
         assertTrue(rulesText.contains("allow read: if isAdmin() || resource.data.active == true;"))
         assertTrue(rulesText.contains("match /{document=**}"))
+    }
+
+    @Test
+    fun scheduleAndCountryFiltering_capsAt30PostsAndFormatsRelativeDates() {
+        val nowMs = 1_780_000_000_000L
+        val nowSec = nowMs / 1000L
+
+        assertEquals("Just now", AdminSyncPolicy.formatPublishedTimeLabel(nowMs - 30_000L, nowMs))
+        assertEquals("15m ago", AdminSyncPolicy.formatPublishedTimeLabel(nowMs - 15 * 60_000L, nowMs))
+        assertEquals("3h ago", AdminSyncPolicy.formatPublishedTimeLabel(nowMs - 3 * 3_600_000L, nowMs))
+        assertEquals("Yesterday", AdminSyncPolicy.formatPublishedTimeLabel(nowMs - 26 * 3_600_000L, nowMs))
+        assertEquals("4d ago", AdminSyncPolicy.formatPublishedTimeLabel(nowMs - 4 * 86_400_000L, nowMs))
+
+        val scheduledPosts = (1..35).map { idx ->
+            DiscoverPostRemote(
+                id = "post_$idx",
+                title = "Post $idx",
+                description = "Summary",
+                destinationUrl = "https://example.org/$idx",
+                published = true,
+                publishedAt = Timestamp(nowSec - idx * 60L, 0),
+                countries = if (idx == 1) listOf("BD", "IN") else emptyList()
+            )
+        } + listOf(
+            DiscoverPostRemote(
+                id = "future_post",
+                title = "Future Post",
+                destinationUrl = "https://example.org/future",
+                published = true,
+                startsAt = Timestamp(nowSec + 3600L, 0),
+                publishedAt = Timestamp(nowSec, 0)
+            ),
+            DiscoverPostRemote(
+                id = "expired_post",
+                title = "Expired Post",
+                destinationUrl = "https://example.org/expired",
+                published = true,
+                expiresAt = Timestamp(nowSec - 60L, 0),
+                publishedAt = Timestamp(nowSec - 120L, 0)
+            )
+        )
+
+        val bdFiltered = AdminSyncPolicy.filterAndMapDiscoverPosts(
+            rawPosts = scheduledPosts,
+            categoriesById = emptyMap(),
+            deviceCountryCode = "bd",
+            nowMillis = nowMs
+        )
+        assertEquals(30, bdFiltered.size)
+        assertTrue(bdFiltered.any { it.id == "post_1" })
+        assertFalse(bdFiltered.any { it.id == "future_post" })
+        assertFalse(bdFiltered.any { it.id == "expired_post" })
+
+        val usFiltered = AdminSyncPolicy.filterAndMapDiscoverPosts(
+            rawPosts = scheduledPosts,
+            categoriesById = emptyMap(),
+            deviceCountryCode = "US",
+            nowMillis = nowMs
+        )
+        assertFalse(usFiltered.any { it.id == "post_1" })
+    }
+
+    @Test
+    fun aiModeUrlPolicy_requiresHttpsAndAiModeEnabled() {
+        assertNull(
+            AdminSyncPolicy.resolveAiModeUrl(
+                RemoteAppConfig(aiModeEnabled = false, aiModeUrl = "https://gemini.google.com")
+            )
+        )
+        assertNull(
+            AdminSyncPolicy.resolveAiModeUrl(
+                RemoteAppConfig(aiModeEnabled = true, aiModeUrl = "http://insecure.example.com")
+            )
+        )
+        assertEquals(
+            "https://gemini.google.com",
+            AdminSyncPolicy.resolveAiModeUrl(
+                RemoteAppConfig(aiModeEnabled = true, aiModeUrl = " https://gemini.google.com ")
+            )
+        )
     }
 }

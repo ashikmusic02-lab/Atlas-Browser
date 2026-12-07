@@ -60,10 +60,12 @@ data class PersistedAdState(
     val userPageOpenCount: Int = 0,
     val interstitialDue: Boolean = false,
     val sponsoredTapCount: Int = 0,
+    val lastInterstitialShownAtMs: Long = 0L,
     val lastFullScreenAdAtMs: Long = 0L,
     val fullScreenTimestampsMs: List<Long> = emptyList(),
     val lastAppOpenAdAtMs: Long = 0L,
-    val firstLaunchBaselineAtMs: Long = 0L
+    val firstLaunchBaselineAtMs: Long = 0L,
+    val firstSessionDone: Boolean = false
 )
 
 class BrowserPreferences(private val context: Context) : SmartLinkStateStore, NotificationPreferencesStore {
@@ -91,10 +93,12 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
         val AD_USER_PAGE_OPEN_COUNT = intPreferencesKey("ad_user_page_open_count")
         val AD_INTERSTITIAL_DUE = booleanPreferencesKey("ad_interstitial_due")
         val AD_SPONSORED_TAP_COUNT = intPreferencesKey("ad_sponsored_tap_count")
+        val AD_LAST_INTERSTITIAL_AT_MS = longPreferencesKey("ad_last_interstitial_at_ms")
         val AD_LAST_FULLSCREEN_AT_MS = longPreferencesKey("ad_last_fullscreen_at_ms")
         val AD_FULLSCREEN_TIMESTAMPS = stringPreferencesKey("ad_fullscreen_timestamps")
         val AD_LAST_APP_OPEN_AT_MS = longPreferencesKey("ad_last_app_open_at_ms")
         val AD_FIRST_LAUNCH_BASELINE_AT_MS = longPreferencesKey("ad_first_launch_baseline_at_ms")
+        val AD_FIRST_SESSION_DONE = booleanPreferencesKey("ad_first_session_done")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.browserDataStore.data.map { prefs ->
@@ -319,14 +323,17 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
             .mapNotNull { it.trim().toLongOrNull() }
             .filter { it > nowMs - 3_600_000L && it <= nowMs }
 
+        val lastInterstitial = current[Keys.AD_LAST_INTERSTITIAL_AT_MS] ?: 0L
         return PersistedAdState(
             userPageOpenCount = current[Keys.AD_USER_PAGE_OPEN_COUNT] ?: 0,
             interstitialDue = current[Keys.AD_INTERSTITIAL_DUE] ?: false,
             sponsoredTapCount = current[Keys.AD_SPONSORED_TAP_COUNT] ?: 0,
+            lastInterstitialShownAtMs = lastInterstitial,
             lastFullScreenAdAtMs = current[Keys.AD_LAST_FULLSCREEN_AT_MS] ?: 0L,
             fullScreenTimestampsMs = parsedTimestamps,
             lastAppOpenAdAtMs = current[Keys.AD_LAST_APP_OPEN_AT_MS] ?: 0L,
-            firstLaunchBaselineAtMs = baseline
+            firstLaunchBaselineAtMs = baseline,
+            firstSessionDone = current[Keys.AD_FIRST_SESSION_DONE] ?: false
         )
     }
 
@@ -337,14 +344,45 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
         }
     }
 
-    suspend fun incrementSponsoredTapCount(): Int {
-        var next = 1
+    suspend fun markFirstSessionDone() {
         context.browserDataStore.edit { prefs ->
-            val current = prefs[Keys.AD_SPONSORED_TAP_COUNT] ?: 0
-            next = current + 1
-            prefs[Keys.AD_SPONSORED_TAP_COUNT] = next
+            prefs[Keys.AD_FIRST_SESSION_DONE] = true
         }
-        return next
+    }
+
+    suspend fun recordInterstitialShown(nowMs: Long): PersistedAdState {
+        var updatedState = PersistedAdState()
+        context.browserDataStore.edit { prefs ->
+            val existing = prefs[Keys.AD_FULLSCREEN_TIMESTAMPS]
+                .orEmpty()
+                .split(',')
+                .mapNotNull { it.trim().toLongOrNull() }
+                .filter { it > nowMs - 3_600_000L && it <= nowMs }
+                .toMutableList()
+            existing.add(nowMs)
+            val bounded = if (existing.size > 20) existing.takeLast(20) else existing
+            prefs[Keys.AD_USER_PAGE_OPEN_COUNT] = 0
+            prefs[Keys.AD_INTERSTITIAL_DUE] = false
+            prefs[Keys.AD_LAST_INTERSTITIAL_AT_MS] = nowMs
+            prefs[Keys.AD_LAST_FULLSCREEN_AT_MS] = nowMs
+            prefs[Keys.AD_FULLSCREEN_TIMESTAMPS] = bounded.joinToString(",")
+            val baseline = prefs[Keys.AD_FIRST_LAUNCH_BASELINE_AT_MS] ?: nowMs
+            if ((prefs[Keys.AD_FIRST_LAUNCH_BASELINE_AT_MS] ?: 0L) <= 0L) {
+                prefs[Keys.AD_FIRST_LAUNCH_BASELINE_AT_MS] = baseline
+            }
+            updatedState = PersistedAdState(
+                userPageOpenCount = 0,
+                interstitialDue = false,
+                sponsoredTapCount = prefs[Keys.AD_SPONSORED_TAP_COUNT] ?: 0,
+                lastInterstitialShownAtMs = nowMs,
+                lastFullScreenAdAtMs = nowMs,
+                fullScreenTimestampsMs = bounded,
+                lastAppOpenAdAtMs = prefs[Keys.AD_LAST_APP_OPEN_AT_MS] ?: 0L,
+                firstLaunchBaselineAtMs = baseline,
+                firstSessionDone = prefs[Keys.AD_FIRST_SESSION_DONE] ?: false
+            )
+        }
+        return updatedState
     }
 
     suspend fun recordFullScreenAdShown(nowMs: Long, isAppOpen: Boolean): PersistedAdState {
@@ -371,10 +409,12 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
                 userPageOpenCount = prefs[Keys.AD_USER_PAGE_OPEN_COUNT] ?: 0,
                 interstitialDue = prefs[Keys.AD_INTERSTITIAL_DUE] ?: false,
                 sponsoredTapCount = prefs[Keys.AD_SPONSORED_TAP_COUNT] ?: 0,
+                lastInterstitialShownAtMs = prefs[Keys.AD_LAST_INTERSTITIAL_AT_MS] ?: 0L,
                 lastFullScreenAdAtMs = nowMs,
                 fullScreenTimestampsMs = bounded,
                 lastAppOpenAdAtMs = if (isAppOpen) nowMs else (prefs[Keys.AD_LAST_APP_OPEN_AT_MS] ?: 0L),
-                firstLaunchBaselineAtMs = baseline
+                firstLaunchBaselineAtMs = baseline,
+                firstSessionDone = prefs[Keys.AD_FIRST_SESSION_DONE] ?: false
             )
         }
         return updatedState

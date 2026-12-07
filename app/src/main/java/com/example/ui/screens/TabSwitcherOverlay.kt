@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -60,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.browser.BrowserTab
 import com.example.browser.UrlClassifier
+import com.example.ui.components.AtlasIcons
 import com.example.ui.components.SiteFavicon
 import com.example.ui.theme.IncognitoAccent
 import com.example.ui.theme.IncognitoMuted
@@ -148,7 +148,7 @@ fun TabSwitcherOverlay(
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         icon = {
                             Icon(
-                                imageVector = Icons.Default.VisibilityOff,
+                                imageVector = AtlasIcons.Incognito,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -217,7 +217,7 @@ fun TabSwitcherOverlay(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = if (showingIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
+                                imageVector = if (showingIncognito) AtlasIcons.Incognito else Icons.Default.Explore,
                                 contentDescription = null,
                                 tint = if (showingIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(34.dp)
@@ -269,7 +269,7 @@ fun TabSwitcherOverlay(
                         val cardBg = if (isIncognito) IncognitoSurfaceElevated else MaterialTheme.colorScheme.surface
                         val titleColor = if (isIncognito) IncognitoOnSurface else MaterialTheme.colorScheme.onSurface
                         val subtitleColor = if (isIncognito) IncognitoMuted else MaterialTheme.colorScheme.onSurfaceVariant
-                        val previewBitmap = if (!tab.isStartPage) tabPreviews[tab.id] else null
+                        val previewBitmap = if (!tab.isStartPage && !isIncognito) tabPreviews[tab.id] else null
 
                         Card(
                             onClick = { onSelectTab(tab.id) },
@@ -316,7 +316,7 @@ fun TabSwitcherOverlay(
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
-                                                        imageVector = if (isIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
+                                                        imageVector = if (isIncognito) AtlasIcons.Incognito else Icons.Default.Explore,
                                                         contentDescription = null,
                                                         tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
                                                         modifier = Modifier.size(14.dp)
@@ -388,7 +388,7 @@ fun TabSwitcherOverlay(
                                             modifier = Modifier.padding(12.dp)
                                         ) {
                                             Icon(
-                                                imageVector = if (isIncognito) Icons.Default.VisibilityOff else Icons.Default.Explore,
+                                                imageVector = if (isIncognito) AtlasIcons.Incognito else Icons.Default.Explore,
                                                 contentDescription = null,
                                                 tint = if (isIncognito) IncognitoAccent else MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(28.dp)

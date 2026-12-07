@@ -6,12 +6,18 @@ import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import java.util.UUID
 
-enum class BrowserDestination(val label: String) {
-    HOME("Home"),
-    DISCOVER("Discover"),
-    DOWNLOADS("Downloads"),
-    BOOKMARKS("Bookmarks"),
-    SETTINGS("Settings")
+enum class BrowserDestination(val label: String, val navLabel: String = label) {
+    HOME("Home", "Home"),
+    DISCOVER("Discover", "Discover"),
+    DOWNLOADS("Downloads", "Download"),
+    BOOKMARKS("Bookmarks", "Bookmark"),
+    SETTINGS("Settings", "Settings");
+
+    companion object {
+        fun visibleEntries(discoverEnabled: Boolean): List<BrowserDestination> {
+            return if (discoverEnabled) entries else entries.filter { it != DISCOVER }
+        }
+    }
 }
 
 data class BrowserTab(

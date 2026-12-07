@@ -15,10 +15,11 @@ import kotlinx.coroutines.tasks.await
  * and strict URL validation.
  */
 class FirestoreDiscoverContentSource(
-    private val firebaseProvider: FirebaseClientProvider
+    private val firebaseProvider: FirebaseClientProvider,
+    private val deviceCountryProvider: () -> String? = { null }
 ) : DiscoverContentSource {
 
-    override val sourceName: String = "Cloud Firestore"
+    override val sourceName: String = "Stories"
 
     @Volatile
     private var cachedCategories: List<DiscoverCategory>? = null
@@ -45,7 +46,7 @@ class FirestoreDiscoverContentSource(
 
     override suspend fun fetchCategories(): List<DiscoverCategory> {
         val db = firebaseProvider.firestore
-            ?: throw IllegalStateException("Firestore unavailable: Firebase is not configured.")
+            ?: throw IllegalStateException("Couldn't load stories. Check your connection.")
         return try {
             val snapshot = db.collection(COLLECTION_CATEGORIES)
                 .whereEqualTo("active", true)
@@ -70,21 +71,26 @@ class FirestoreDiscoverContentSource(
 
     override suspend fun fetchDiscoverItems(): List<DiscoverItem> {
         val db = firebaseProvider.firestore
-            ?: throw IllegalStateException("Firestore unavailable: Firebase is not configured.")
+            ?: throw IllegalStateException("Couldn't load stories. Check your connection.")
         return try {
             val snapshot = db.collection(COLLECTION_POSTS)
                 .whereEqualTo("published", true)
+                .limit(MAX_QUERY_DOCUMENTS)
                 .get()
                 .await()
 
             val categoriesById = cachedCategories.orEmpty().associateBy { it.id }
-
-            val items = snapshot.toObjects(
+            val rawPosts = snapshot.toObjects(
                 DiscoverPostRemote::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             )
-                .mapNotNull { remote -> AdminSyncPolicy.mapRemotePostOrNull(remote, categoriesById) }
-                .sortedByDescending { it.publishedAtMillis }
+            val items = AdminSyncPolicy.filterAndMapDiscoverPosts(
+                rawPosts = rawPosts,
+                categoriesById = categoriesById,
+                deviceCountryCode = deviceCountryProvider(),
+                nowMillis = System.currentTimeMillis(),
+                maxPosts = MAX_VISIBLE_POSTS
+            )
 
             cachedItems = items
             lastFetchTimeMillis = System.currentTimeMillis()
@@ -100,6 +106,8 @@ class FirestoreDiscoverContentSource(
     companion object {
         const val COLLECTION_CATEGORIES = "discover_categories"
         const val COLLECTION_POSTS = "discover_posts"
-        const val DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000L
+        const val DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000L
+        const val MAX_QUERY_DOCUMENTS = 60L
+        const val MAX_VISIBLE_POSTS = 30
     }
 }

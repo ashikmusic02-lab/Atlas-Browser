@@ -96,4 +96,46 @@ object UrlClassifier {
         val df = DecimalFormat(if (unitIdx == 0) "#,##0" else "#,##0.0")
         return "${df.format(size)} ${units[unitIdx]}"
     }
+
+    private val MOBILE_SUBDOMAIN_REWRITES = mapOf(
+        "m.youtube.com" to "www.youtube.com",
+        "m.facebook.com" to "www.facebook.com",
+        "mobile.facebook.com" to "www.facebook.com",
+        "mobile.twitter.com" to "x.com",
+        "m.twitter.com" to "x.com",
+        "m.twitch.tv" to "www.twitch.tv",
+        "m.imdb.com" to "www.imdb.com",
+        "en.m.wikipedia.org" to "en.wikipedia.org",
+        "m.aliexpress.com" to "www.aliexpress.com"
+    )
+
+    fun rewriteForDesktopMode(url: String): String? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.lowercase(Locale.US) ?: return null
+            val targetHost = MOBILE_SUBDOMAIN_REWRITES[host]
+                ?: if (host.startsWith("m.") && host.count { it == '.' } >= 2) {
+                    "www." + host.removePrefix("m.")
+                } else if (host.contains(".m.")) {
+                    host.replaceFirst(".m.", ".")
+                } else {
+                    return null
+                }
+            URI(
+                uri.scheme,
+                uri.userInfo,
+                targetHost,
+                uri.port,
+                uri.rawPath,
+                uri.rawQuery,
+                uri.rawFragment
+            ).toASCIIString()
+        } catch (_: Exception) {
+            null
+        }
+    }
 }

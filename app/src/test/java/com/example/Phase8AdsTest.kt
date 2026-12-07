@@ -39,10 +39,11 @@ class Phase8AdsTest {
         assertTrue(defaultConfig.bannerEnabled)
         assertTrue(defaultConfig.interstitialEnabled)
         assertTrue(defaultConfig.rewardedEnabled)
-        assertTrue(defaultConfig.homeBannerEnabled)
-        assertTrue(defaultConfig.discoverBannerEnabled)
+        assertFalse(defaultConfig.homeBannerEnabled)
+        assertFalse(defaultConfig.discoverBannerEnabled)
         assertEquals(3L, defaultConfig.interstitialFrequency)
         assertEquals(60L, defaultConfig.minimumInterstitialInterval)
+        assertTrue(defaultConfig.sponsoredTapInterstitialEnabled)
     }
 
     @Test
@@ -93,6 +94,7 @@ class Phase8AdsTest {
         assertFalse(unverified.bannerEnabled)
         assertFalse(unverified.interstitialEnabled)
         assertFalse(unverified.rewardedEnabled)
+        assertFalse(unverified.sponsoredTapInterstitialEnabled)
         assertFalse(unverified.homeBannerEnabled)
         assertFalse(unverified.discoverBannerEnabled)
 
@@ -146,27 +148,55 @@ class Phase8AdsTest {
             )
         )
 
-        // 4. Rewarded enforces >= 60s gap even when remote minimumInterstitialInterval < 60, plus every-2nd-tap prompt
+        // 4. Sponsored Discover tap & shared 30s interstitial gap + Smart Link ad decisions
         assertFalse(
-            AdPolicyEngine.canShowRewardedAd(
+            AdPolicyEngine.shouldTriggerSponsoredTapInterstitial(
+                RemoteAppConfig(adsEnabled = true, interstitialEnabled = true, sponsoredTapInterstitialEnabled = false)
+            )
+        )
+        assertTrue(
+            AdPolicyEngine.shouldTriggerSponsoredTapInterstitial(
+                RemoteAppConfig(adsEnabled = true, interstitialEnabled = true, sponsoredTapInterstitialEnabled = true)
+            )
+        )
+
+        // Minimum gap of 30s enforced across all interstitial triggers even if remote minInterval < 30
+        assertEquals(30L, AdPolicyEngine.effectiveInterstitialGapSeconds(10L))
+        assertEquals(60L, AdPolicyEngine.effectiveInterstitialGapSeconds(60L))
+        assertFalse(
+            AdPolicyEngine.canShowInterstitial(
                 nowMs = now,
-                lastFullScreenAtMs = now - 45_000L,
-                timestampsMs = listOf(now - 45_000L),
+                lastInterstitialShownAtMs = now - 25_000L,
+                timestampsMs = listOf(now - 25_000L),
                 minIntervalSeconds = 10L
             )
         )
         assertTrue(
-            AdPolicyEngine.canShowRewardedAd(
+            AdPolicyEngine.canShowInterstitial(
                 nowMs = now,
-                lastFullScreenAtMs = now - 61_000L,
-                timestampsMs = listOf(now - 61_000L),
+                lastInterstitialShownAtMs = now - 31_000L,
+                timestampsMs = listOf(now - 31_000L),
                 minIntervalSeconds = 10L
             )
         )
-        assertFalse(AdPolicyEngine.shouldPromptRewardedForSponsoredTap(1))
-        assertTrue(AdPolicyEngine.shouldPromptRewardedForSponsoredTap(2))
-        assertFalse(AdPolicyEngine.shouldPromptRewardedForSponsoredTap(3))
-        assertTrue(AdPolicyEngine.shouldPromptRewardedForSponsoredTap(4))
+
+        // Smart Link per-link ad decision with first-launch exception
+        assertEquals(
+            AdPolicyEngine.SmartLinkAdDecision.NONE_COUNT_PAGE,
+            AdPolicyEngine.resolveSmartLinkAdDecision(showAd = false, firstSessionDone = false)
+        )
+        assertEquals(
+            AdPolicyEngine.SmartLinkAdDecision.NONE_COUNT_PAGE,
+            AdPolicyEngine.resolveSmartLinkAdDecision(showAd = false, firstSessionDone = true)
+        )
+        assertEquals(
+            AdPolicyEngine.SmartLinkAdDecision.DEFER_TO_NEXT_NAVIGATION,
+            AdPolicyEngine.resolveSmartLinkAdDecision(showAd = true, firstSessionDone = false)
+        )
+        assertEquals(
+            AdPolicyEngine.SmartLinkAdDecision.SHOW_NOW,
+            AdPolicyEngine.resolveSmartLinkAdDecision(showAd = true, firstSessionDone = true)
+        )
 
         // 5. Exponential backoff (15s, 30s, 60s max 5 tries -> null) & TTL expiry
         assertEquals(15_000L, AdPolicyEngine.nextBackoffDelayMs(1))

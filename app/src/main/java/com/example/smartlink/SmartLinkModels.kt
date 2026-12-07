@@ -22,6 +22,7 @@ data class SmartLinkResolutionResult(
     val thumbnailUrl: String? = null,
     val campaignName: String? = null,
     val category: String? = null,
+    val showAd: Boolean = false,
     val errorMessage: String? = null
 )
 

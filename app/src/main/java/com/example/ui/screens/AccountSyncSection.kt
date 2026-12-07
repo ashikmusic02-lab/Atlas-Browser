@@ -40,38 +40,7 @@ internal fun AccountSyncSectionContent(
     onSignOut: () -> Unit
 ) {
     when (authUiState) {
-        is AuthUiState.FirebaseNotConfigured -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_firebase_unconfigured_notice")
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CloudOff,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = "Browsing in Local Mode",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Text(
-                        text = "${authUiState.message} All core browsing features work offline without signing in.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
+        is AuthUiState.FirebaseNotConfigured,
         is AuthUiState.SignedOut -> {
             Row(
                 modifier = Modifier
@@ -88,20 +57,22 @@ internal fun AccountSyncSectionContent(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Google Account",
+                        text = "Sign in to sync",
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        text = "Optional sign-in for profile sync · browsing works without login",
+                        text = "Back up your bookmarks and settings across devices",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                FilledTonalButton(
-                    onClick = onGoogleSignIn,
-                    modifier = Modifier.testTag("settings_google_sign_in_button")
-                ) {
-                    Text("Sign in")
+                if (authUiState is AuthUiState.SignedOut) {
+                    FilledTonalButton(
+                        onClick = onGoogleSignIn,
+                        modifier = Modifier.testTag("settings_google_sign_in_button")
+                    ) {
+                        Text("Sign in")
+                    }
                 }
             }
         }

@@ -86,15 +86,19 @@ class FirebaseAuthRepository(
 
     override suspend fun signInWithGoogle(activityContext: Context): Result<BrowserUser> {
         val auth = firebaseProvider.auth
-            ?: return Result.failure(
-                IllegalStateException("Firebase is not configured yet. Add google-services.json first.")
-            )
-        val clientId = firebaseProvider.webClientId
-            ?: return Result.failure(
-                IllegalStateException(
-                    "Google Sign-In Web Client ID (default_web_client_id) is missing. Enable Google Sign-In in Firebase Console and update google-services.json."
+            ?: run {
+                Log.w(TAG, "Auth unavailable during signInWithGoogle")
+                return Result.failure(
+                    IllegalStateException("Sign-in is currently unavailable.")
                 )
-            )
+            }
+        val clientId = firebaseProvider.webClientId
+            ?: run {
+                Log.w(TAG, "Google web client ID unavailable during signInWithGoogle")
+                return Result.failure(
+                    IllegalStateException("Sign-in is currently unavailable.")
+                )
+            }
 
         return try {
             val credentialManager = CredentialManager.create(activityContext)
