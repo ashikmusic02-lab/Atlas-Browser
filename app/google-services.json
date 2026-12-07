@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "588329580328",
+    "project_id": "atlas-browser-5b831",
+    "storage_bucket": "atlas-browser-5b831.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:588329580328:android:0716974c693f2358fc821d",
+        "android_client_info": {
+          "package_name": "com.farhadvarietiesstore.browser"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "588329580328-lb6ap7jfsak2340mckf10b302clcse4h.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.farhadvarietiesstore.browser",
+            "certificate_hash": "e72d44cce39df4e5c6a7941f1dfbff9c781a28be"
+          }
+        },
+        {
+          "client_id": "588329580328-votrkvf5huhsf8tvgg5j2vb01lr247p4.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB6VGiMX15MAvM8HkaCx_l6z0d7aV9irqU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "588329580328-votrkvf5huhsf8tvgg5j2vb01lr247p4.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
