@@ -111,6 +111,8 @@ import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HistorySheet
 import com.example.ui.screens.HomeStartScreen
+import com.example.ui.screens.LegalDocument
+import com.example.ui.screens.LegalDocumentReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherOverlay
 import com.example.ui.theme.AtlasBrowserTheme
@@ -165,6 +167,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     var showAddShortcutDialog by remember { mutableStateOf(false) }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
+    var activeLegalDocument by remember { mutableStateOf<LegalDocument?>(null) }
     var omniboxFocusTrigger by remember { mutableIntStateOf(0) }
     var lastBackPressTimeMs by remember { mutableLongStateOf(0L) }
 
@@ -281,6 +284,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     // 4. Secondary app tabs -> return to Home
     BackHandler(
         enabled = fullscreenWebView == null &&
+            activeLegalDocument == null &&
             selectedDiscoverDetail == null &&
             !findInPage.isVisible &&
             destination != BrowserDestination.HOME
@@ -290,6 +294,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     // 5. WebView back / return to Home
     BackHandler(
         enabled = fullscreenWebView == null &&
+            activeLegalDocument == null &&
             selectedDiscoverDetail == null &&
             !findInPage.isVisible &&
             destination == BrowserDestination.HOME &&
@@ -302,6 +307,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     // 6. Double-back on Home screen exits safely
     BackHandler(
         enabled = fullscreenWebView == null &&
+            activeLegalDocument == null &&
             selectedDiscoverDetail == null &&
             !findInPage.isVisible &&
             destination == BrowserDestination.HOME &&
@@ -646,7 +652,13 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     onToggleAskLocation = viewModel::updateAskLocationPermission,
                                     onToggleAskCameraMic = viewModel::updateAskCameraMicPermission,
                                     onOpenHistory = { viewModel.setHistorySheetVisible(true) },
-                                    onOpenClearDataDialog = { showClearDataDialog = true }
+                                    onOpenClearDataDialog = { showClearDataDialog = true },
+                                    onOpenPrivacyPolicy = {
+                                        activeLegalDocument = LegalDocument.PRIVACY_POLICY
+                                    },
+                                    onOpenTermsAndConditions = {
+                                        activeLegalDocument = LegalDocument.TERMS_AND_CONDITIONS
+                                    }
                                 )
                             }
                         }
@@ -765,6 +777,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
             selectedDiscoverDetail?.let { detailItem ->
                 DiscoverDetailSheet(
                     item = detailItem,
+                    isIncognito = activeTab.isIncognito,
                     onDismiss = { viewModel.openDiscoverDetail(null) },
                     onOpenInBrowser = { item ->
                         viewModel.openDiscoverDestination(
@@ -821,6 +834,30 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                             }
                         }
                     } else null
+                )
+            }
+
+            activeLegalDocument?.let { legalDoc ->
+                LegalDocumentReaderScreen(
+                    document = legalDoc,
+                    onBack = { activeLegalDocument = null },
+                    onOpenHttpUrlInNewTab = { url ->
+                        activeLegalDocument = null
+                        viewModel.createNewTab(
+                            incognito = activeTab.isIncognito,
+                            initialUrl = url,
+                            isUserInitiated = true,
+                            activity = hostActivity
+                        )
+                    },
+                    onOpenMailto = { mailtoUri ->
+                        com.example.ads.AdMobManager.suppressNextAppOpen("legal_mailto")
+                        val mailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse(mailtoUri))
+                        runCatching { context.startActivity(mailIntent) }
+                            .onFailure {
+                                viewModel.showMessage("No email app found")
+                            }
+                    }
                 )
             }
 

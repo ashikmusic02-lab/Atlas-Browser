@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -55,10 +56,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -72,12 +77,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.example.browser.UrlClassifier
 import com.example.data.repository.DiscoverCategory
 import com.example.data.repository.DiscoverItem
+import com.example.data.repository.GoogleDriveUrlHelper
+import com.example.data.repository.OpenGraphThumbnailResolver
 import com.example.data.repository.YouTubeThumbnailHelper
 import com.example.ui.components.SiteFavicon
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -165,6 +173,7 @@ fun DiscoverThumbnail(
     height: Dp? = null,
     shape: Shape = RoundedCornerShape(16.dp),
     showEditorialFallback: Boolean = true,
+    isIncognito: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -180,9 +189,33 @@ fun DiscoverThumbnail(
             .clip(shape)
     }
 
-    val remoteUrl = item.thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+    val rawThumbnailUrl = item.thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+    val remoteUrl = remember(rawThumbnailUrl) {
+        rawThumbnailUrl?.let { GoogleDriveUrlHelper.convertShareUrlIfNeeded(it) }
+    }
     val ytUrls = remember(remoteUrl, item.destinationUrl) {
         if (remoteUrl == null) YouTubeThumbnailHelper.thumbnailUrlsFor(item.destinationUrl) else null
+    }
+    val shouldResolveOg =
+        remoteUrl == null &&
+            ytUrls == null &&
+            item.localArtworkRes == null &&
+            !isIncognito
+
+    var resolvedOgUrl by remember(item.destinationUrl, shouldResolveOg) {
+        mutableStateOf(
+            if (shouldResolveOg) {
+                OpenGraphThumbnailResolver.getCachedIfValid(context, item.destinationUrl)
+            } else {
+                null
+            }
+        )
+    }
+
+    LaunchedEffect(item.destinationUrl, shouldResolveOg) {
+        if (shouldResolveOg && resolvedOgUrl == null) {
+            resolvedOgUrl = OpenGraphThumbnailResolver.resolve(context, item.destinationUrl)
+        }
     }
 
     if (remoteUrl != null) {
@@ -278,6 +311,36 @@ fun DiscoverThumbnail(
                 )
             }
         )
+    } else if (resolvedOgUrl != null) {
+        val ogUrl = resolvedOgUrl
+        var imageLoaded by remember(ogUrl) { mutableStateOf(false) }
+        val fadeAlpha by animateFloatAsState(
+            targetValue = if (imageLoaded) 1f else 0f,
+            animationSpec = tween(durationMillis = 280),
+            label = "ogThumbnailFade"
+        )
+        val ogRequest = remember(context, ogUrl) {
+            ImageRequest.Builder(context)
+                .data(ogUrl)
+                .build()
+        }
+        Box(modifier = sizeModifier) {
+            DiscoverThumbnailFallback(
+                item = item,
+                showEditorialFallback = showEditorialFallback,
+                modifier = Modifier.fillMaxSize()
+            )
+            AsyncImage(
+                model = ogRequest,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                onSuccess = { imageLoaded = true },
+                onError = { imageLoaded = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(fadeAlpha)
+            )
+        }
     } else {
         DiscoverThumbnailFallback(
             item = item,
@@ -343,6 +406,7 @@ private fun DiscoverThumbnailFallback(
 @Composable
 fun DiscoverDetailSheet(
     item: DiscoverItem,
+    isIncognito: Boolean = false,
     onDismiss: () -> Unit,
     onOpenInBrowser: (DiscoverItem) -> Unit,
     onOpenInNewTab: (DiscoverItem) -> Unit
@@ -389,7 +453,8 @@ fun DiscoverDetailSheet(
                 item = item,
                 height = null,
                 shape = RoundedCornerShape(16.dp),
-                showEditorialFallback = true
+                showEditorialFallback = true,
+                isIncognito = isIncognito
             )
 
             FlowRow(

@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -23,12 +21,15 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Https
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.auth.AuthUiState
 import com.example.data.preferences.BrowserSettings
 import com.example.data.preferences.SearchEngine
@@ -84,6 +86,8 @@ fun SettingsScreen(
     onToggleAskCameraMic: (Boolean) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenClearDataDialog: () -> Unit,
+    onOpenPrivacyPolicy: () -> Unit,
+    onOpenTermsAndConditions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showSearchEnginePicker by remember { mutableStateOf(false) }
@@ -291,14 +295,32 @@ fun SettingsScreen(
                 }
             }
 
+            // About
             item {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Atlas Browser · Version 1.0",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
+                SettingsSectionCard(title = "About") {
+                    SettingsValueRow(
+                        icon = Icons.Default.Policy,
+                        title = "Privacy Policy",
+                        subtitle = "How Atlas Browser handles your data",
+                        onClick = onOpenPrivacyPolicy,
+                        testTag = "setting_privacy_policy"
+                    )
+                    HorizontalDivider(thickness = 0.5.dp)
+                    SettingsValueRow(
+                        icon = Icons.Default.Description,
+                        title = "Terms & Conditions",
+                        subtitle = "Terms for using Atlas Browser",
+                        onClick = onOpenTermsAndConditions,
+                        testTag = "setting_terms_and_conditions"
+                    )
+                    HorizontalDivider(thickness = 0.5.dp)
+                    SettingsInfoRow(
+                        icon = Icons.Default.Info,
+                        title = "App Version",
+                        subtitle = "Atlas Browser ${BuildConfig.VERSION_NAME}",
+                        testTag = "setting_app_version"
+                    )
+                }
             }
         }
     }
@@ -484,5 +506,37 @@ private fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange
         )
+    }
+}
+
+@Composable
+private fun SettingsInfoRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

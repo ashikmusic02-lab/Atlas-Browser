@@ -1477,8 +1477,10 @@ class BrowserViewModel(
             val rewritten = if (nextDesktop) UrlClassifier.rewriteForDesktopMode(currentUrl) else null
             if (rewritten != null && rewritten != currentUrl) {
                 webViewPool.loadUrl(tab.id, rewritten, settings.value)
-            } else {
+            } else if (!wv.url.isNullOrBlank()) {
                 wv.reload()
+            } else if (tab.url.isNotBlank()) {
+                webViewPool.loadUrl(tab.id, tab.url, settings.value)
             }
         }
         emitSnackbar(if (nextDesktop) "Desktop site enabled" else "Mobile site enabled")

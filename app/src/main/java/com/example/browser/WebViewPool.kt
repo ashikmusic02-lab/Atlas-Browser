@@ -65,22 +65,41 @@ class WebViewPool(private val appContext: Context) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val SAFE_EXTERNAL_SCHEMES = setOf("tel", "mailto", "sms", "geo")
 
-        private const val DESKTOP_VIEWPORT_SCRIPT = """
+        internal const val DESKTOP_VIEWPORT_SCRIPT = """
             (function() {
               function applyDesktopViewport() {
                 var head = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
                 if (!head) return;
-                var meta = document.querySelector('meta[name="viewport"]');
+                var screenW = (window.screen && window.screen.width) ? window.screen.width : (window.innerWidth || 360);
+                if (!screenW || screenW <= 0) {
+                  screenW = 360;
+                }
+                var scale = screenW / 1280;
+                var minScale = scale / 2;
+                var content = 'width=1280, initial-scale=' + scale + ', minimum-scale=' + minScale + ', maximum-scale=5, user-scalable=yes';
+                var metas = document.querySelectorAll('meta[name="viewport"]');
+                var meta = metas.length > 0 ? metas[0] : null;
+                for (var i = 1; i < metas.length; i++) {
+                  if (metas[i].parentNode) metas[i].parentNode.removeChild(metas[i]);
+                }
                 if (!meta) {
                   meta = document.createElement('meta');
                   meta.name = 'viewport';
                   head.appendChild(meta);
                 }
-                meta.setAttribute('content', 'width=1280, initial-scale=1.0');
+                if (meta.getAttribute('content') !== content) {
+                  meta.setAttribute('content', content);
+                }
               }
               applyDesktopViewport();
-              if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', applyDesktopViewport, { once: true });
+              if (!window.__atlasDesktopViewportBound) {
+                window.__atlasDesktopViewportBound = true;
+                if (document.readyState === 'loading') {
+                  document.addEventListener('DOMContentLoaded', applyDesktopViewport, { once: true });
+                }
+                if (document.readyState !== 'complete') {
+                  window.addEventListener('load', applyDesktopViewport, { once: true });
+                }
               }
             })();
         """

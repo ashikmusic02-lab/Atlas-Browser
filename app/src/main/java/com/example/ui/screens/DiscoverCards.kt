@@ -522,6 +522,7 @@ fun DiscoverArticleCard(
                     height = null,
                     shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                     showEditorialFallback = true,
+                    isIncognito = isIncognito,
                     modifier = Modifier.fillMaxSize()
                 )
 
