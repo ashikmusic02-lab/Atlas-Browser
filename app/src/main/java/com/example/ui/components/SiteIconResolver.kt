@@ -442,7 +442,7 @@ object SiteIconResolver {
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = true
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AtlasBrowser/1.0")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) UjanBrowser/1.0")
                 setRequestProperty("Accept", "image/avif,image/webp,image/png,image/*,*/*;q=0.8")
             }
             val status = conn.responseCode

@@ -50,9 +50,9 @@ class FirestoreUserProfileRepository(
                     UserProfileRemote::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
-                val safeDisplayName = (user.displayName ?: existing?.displayName ?: "Atlas User")
+                val safeDisplayName = (user.displayName ?: existing?.displayName ?: "Ujan User")
                     .trim()
-                    .ifBlank { "Atlas User" }
+                    .ifBlank { "Ujan User" }
                     .take(80)
                 val partialUpdate = buildMap<String, Any> {
                     put("displayName", safeDisplayName)
@@ -76,9 +76,9 @@ class FirestoreUserProfileRepository(
                 )
                 Result.success(refreshed)
             } else {
-                val safeDisplayName = (user.displayName ?: "Atlas User")
+                val safeDisplayName = (user.displayName ?: "Ujan User")
                     .trim()
-                    .ifBlank { "Atlas User" }
+                    .ifBlank { "Ujan User" }
                     .take(80)
                 val createPayload = buildMap<String, Any> {
                     put("userId", uid)

@@ -394,7 +394,7 @@ fun TabSwitcherOverlay(
                                                 modifier = Modifier.size(28.dp)
                                             )
                                             Text(
-                                                text = if (isIncognito) "Private Start Page" else "Atlas Start Page",
+                                                text = if (isIncognito) "Private Start Page" else "Ujan Start Page",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = subtitleColor,
                                                 textAlign = TextAlign.Center,

@@ -185,7 +185,7 @@ fun HomeStartScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Atlas",
+                        text = "Ujan",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold

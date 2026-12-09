@@ -33,7 +33,7 @@ object NotificationChannelManager {
                 "General & Features",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "General Atlas Browser updates and newly released features."
+                description = "General Ujan Browser updates and newly released features."
             },
             NotificationChannel(
                 NotificationType.CHANNEL_DISCOVER,

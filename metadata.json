@@ -1,5 +1,5 @@
 {
-  "name": "Atlas Browser",
+  "name": "Ujan Browser",
   "description": "Lightweight global Android web browser with multi-tab browsing, incognito mode, downloads, bookmarks, history, and curated content discovery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

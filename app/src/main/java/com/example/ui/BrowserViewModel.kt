@@ -636,7 +636,7 @@ class BrowserViewModel(
             result.fold(
                 onSuccess = { user ->
                     syncAuthUserState(user)
-                    emitSnackbar("Signed in as ${user.displayName ?: user.email ?: "Atlas User"}")
+                    emitSnackbar("Signed in as ${user.displayName ?: user.email ?: "Ujan User"}")
                 },
                 onFailure = { error ->
                     if (error is AuthCancelledException) {

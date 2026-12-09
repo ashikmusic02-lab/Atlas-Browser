@@ -99,7 +99,7 @@ internal fun AccountSyncSectionContent(
 
         is AuthUiState.SignedIn -> {
             val user = authUiState.user
-            val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: "Atlas User"
+            val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: "Ujan User"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

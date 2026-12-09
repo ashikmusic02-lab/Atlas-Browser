@@ -301,7 +301,7 @@ fun SettingsScreen(
                     SettingsValueRow(
                         icon = Icons.Default.Policy,
                         title = "Privacy Policy",
-                        subtitle = "How Atlas Browser handles your data",
+                        subtitle = "How Ujan Browser handles your data",
                         onClick = onOpenPrivacyPolicy,
                         testTag = "setting_privacy_policy"
                     )
@@ -309,7 +309,7 @@ fun SettingsScreen(
                     SettingsValueRow(
                         icon = Icons.Default.Description,
                         title = "Terms & Conditions",
-                        subtitle = "Terms for using Atlas Browser",
+                        subtitle = "Terms for using Ujan Browser",
                         onClick = onOpenTermsAndConditions,
                         testTag = "setting_terms_and_conditions"
                     )
@@ -317,7 +317,7 @@ fun SettingsScreen(
                     SettingsInfoRow(
                         icon = Icons.Default.Info,
                         title = "App Version",
-                        subtitle = "Atlas Browser ${BuildConfig.VERSION_NAME}",
+                        subtitle = "Ujan Browser ${BuildConfig.VERSION_NAME}",
                         testTag = "setting_app_version"
                     )
                 }

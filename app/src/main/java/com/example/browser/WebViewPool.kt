@@ -574,7 +574,7 @@ class WebViewPool(private val appContext: Context) {
         val dm = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(prompt.url)).apply {
             setTitle(prompt.suggestedFileName)
-            setDescription("Downloading with Atlas Browser")
+            setDescription("Downloading with Ujan Browser")
             setMimeType(prompt.mimeType)
             if (prompt.userAgent.isNotBlank()) {
                 addRequestHeader("User-Agent", prompt.userAgent)
