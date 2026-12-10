@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +77,7 @@ fun TabSwitcherOverlay(
     onCloseTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
     onCloseAllTabs: (Boolean) -> Unit,
+    onShowingIncognitoChanged: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -83,6 +85,10 @@ fun TabSwitcherOverlay(
     val activeTab = remember(tabs, activeTabId) { tabs.firstOrNull { it.id == activeTabId } }
     var showingIncognito by remember(activeTabId) {
         mutableStateOf(activeTab?.isIncognito ?: false)
+    }
+
+    LaunchedEffect(showingIncognito) {
+        onShowingIncognitoChanged(showingIncognito)
     }
 
     val normalTabs = remember(tabs) { tabs.filterNot { it.isIncognito } }
@@ -233,7 +239,7 @@ fun TabSwitcherOverlay(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (showingIncognito) {
-                            "Incognito tabs keep history and cookies private to this session."
+                            "Ujan won't save your browsing history, cookies or site data on this device. Websites, your employer or your internet provider may still see your activity."
                         } else {
                             "Open a new tab to start browsing."
                         },

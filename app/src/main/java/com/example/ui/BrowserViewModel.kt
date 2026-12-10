@@ -16,6 +16,9 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -32,6 +35,7 @@ import com.example.browser.DisplayShortcut
 import com.example.browser.DownloadPrompt
 import com.example.browser.FileChooserRequest
 import com.example.browser.FindInPageState
+import com.example.browser.IncognitoLockState
 import com.example.browser.OmniboxSuggestion
 import com.example.browser.UrlClassifier
 import com.example.browser.WebPermissionPrompt
@@ -128,6 +132,10 @@ class BrowserViewModel(
 
     val webViewPool = WebViewPool(application.applicationContext)
 
+    val isIncognitoMultiProfileSupported: Boolean = webViewPool.isMultiProfileSupported()
+
+    private val incognitoLockState = IncognitoLockState()
+
     private val initialTab = BrowserTab(title = "Start Page", isStartPage = true)
 
     private val _tabs = MutableStateFlow(listOf(initialTab))
@@ -145,6 +153,15 @@ class BrowserViewModel(
 
     private val _showTabSwitcher = MutableStateFlow(false)
     val showTabSwitcher: StateFlow<Boolean> = _showTabSwitcher.asStateFlow()
+
+    private val _tabSwitcherShowingIncognito = MutableStateFlow(false)
+    val tabSwitcherShowingIncognito: StateFlow<Boolean> = _tabSwitcherShowingIncognito.asStateFlow()
+
+    private val _isIncognitoLocked = MutableStateFlow(false)
+    val isIncognitoLocked: StateFlow<Boolean> = _isIncognitoLocked.asStateFlow()
+
+    private val _attemptingOpenIncognito = MutableStateFlow(false)
+    private var pendingIncognitoLaunchAfterUnlock: Pair<String?, String?>? = null
 
     private val _tabPreviews = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val tabPreviews: StateFlow<Map<String, Bitmap>> = _tabPreviews.asStateFlow()
@@ -282,6 +299,49 @@ class BrowserViewModel(
     val settings: StateFlow<BrowserSettings> = repository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
 
+    private data class IncognitoVisibilitySnapshot(
+        val destination: BrowserDestination,
+        val activeTabIsIncognito: Boolean,
+        val tabSwitcherVisible: Boolean,
+        val tabSwitcherShowingIncognito: Boolean
+    )
+
+    private val incognitoVisibilitySnapshot: StateFlow<IncognitoVisibilitySnapshot> = combine(
+        _destination,
+        activeTab,
+        _showTabSwitcher,
+        _tabSwitcherShowingIncognito
+    ) { dest, tab, switcherVisible, switcherIncog ->
+        IncognitoVisibilitySnapshot(
+            destination = dest,
+            activeTabIsIncognito = tab.isIncognito,
+            tabSwitcherVisible = switcherVisible,
+            tabSwitcherShowingIncognito = switcherIncog
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        IncognitoVisibilitySnapshot(BrowserDestination.HOME, false, false, false)
+    )
+
+    val showIncognitoLockOverlay: StateFlow<Boolean> = combine(
+        settings,
+        _tabs,
+        incognitoVisibilitySnapshot,
+        _isIncognitoLocked,
+        _attemptingOpenIncognito
+    ) { currentSettings, tabList, vis, locked, attemptingOpen ->
+        locked && incognitoLockState.shouldShowLockOverlay(
+            lockEnabled = currentSettings.lockIncognitoWhenLeaving,
+            hasIncognitoTabs = tabList.any { it.isIncognito },
+            destinationIsHome = vis.destination == BrowserDestination.HOME,
+            activeTabIsIncognito = vis.activeTabIsIncognito,
+            tabSwitcherVisible = vis.tabSwitcherVisible,
+            tabSwitcherShowingIncognito = vis.tabSwitcherShowingIncognito,
+            attemptingOpenIncognito = attemptingOpen
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val bookmarks: StateFlow<List<BookmarkEntity>> = repository.bookmarks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -374,7 +434,38 @@ class BrowserViewModel(
     private val consumedNotificationTapKeys = java.util.Collections.synchronizedSet(linkedSetOf<String>())
     private var sessionRestored = false
 
+    private val processLifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onStop(owner: LifecycleOwner) {
+            val activityChangingConfig =
+                AdMobManager.currentResumedActivity()?.isChangingConfigurations == true
+            val lockedNow = incognitoLockState.onAppBackgrounded(
+                lockEnabled = settings.value.lockIncognitoWhenLeaving,
+                hasIncognitoTabs = _tabs.value.any { it.isIncognito },
+                isChangingConfigurations = activityChangingConfig
+            )
+            _isIncognitoLocked.value = lockedNow
+            if (lockedNow) {
+                webViewPool.pauseIncognitoWebViews()
+            }
+        }
+
+        override fun onStart(owner: LifecycleOwner) {
+            incognitoLockState.onAppForegrounded(
+                lockEnabled = settings.value.lockIncognitoWhenLeaving,
+                hasIncognitoTabs = _tabs.value.any { it.isIncognito }
+            )
+            _isIncognitoLocked.value = incognitoLockState.isLocked
+            if (!incognitoLockState.isLocked) {
+                _attemptingOpenIncognito.value = false
+                pendingIncognitoLaunchAfterUnlock = null
+            }
+        }
+    }
+
     init {
+        webViewPool.cleanupLeftoverIncognitoProfile()
+        ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
+
         AdMobManager.setAppOpenBridge(object : AppOpenBridge {
             override suspend fun readAppOpenTiming(): AppOpenTimingState {
                 val state = if (persistedAdState.firstLaunchBaselineAtMs > 0L) {
@@ -645,6 +736,7 @@ class BrowserViewModel(
             return
         }
         AdMobManager.suppressNextAppOpen("google_sign_in")
+        suppressIncognitoLock("google_sign_in")
         _authUiState.value = AuthUiState.Loading
         viewModelScope.launch {
             val result = authRepository.signInWithGoogle(activityContext)
@@ -804,11 +896,106 @@ class BrowserViewModel(
         if (visible) {
             capturePreviewForTab(activeTab.value.id)
             captureContinueWhereYouLeftSnapshot(activeTab.value)
+            _tabSwitcherShowingIncognito.value = activeTab.value.isIncognito
+        } else {
+            _tabSwitcherShowingIncognito.value = false
         }
         _showTabSwitcher.value = visible
-        if (visible && !wasVisible) {
+        if (visible && !wasVisible && !(activeTab.value.isIncognito && _isIncognitoLocked.value)) {
             tryShowInterstitialAtNaturalBreak(activity, "open_tab_switcher")
         }
+    }
+
+    fun updateTabSwitcherShowingIncognito(showing: Boolean) {
+        _tabSwitcherShowingIncognito.value = showing
+    }
+
+    fun suppressIncognitoLock(reason: String = "") {
+        incognitoLockState.suppressLockOnce()
+    }
+
+    fun computeShouldSecureWindow(): Boolean {
+        val currentSettings = settings.value
+        val tabList = _tabs.value
+        val switcherVisible = _showTabSwitcher.value
+        val switcherIncog = _tabSwitcherShowingIncognito.value
+        val destIsHome = _destination.value == BrowserDestination.HOME
+        val activeIncog = activeTab.value.isIncognito
+        val overlayVisible = _isIncognitoLocked.value && incognitoLockState.shouldShowLockOverlay(
+            lockEnabled = currentSettings.lockIncognitoWhenLeaving,
+            hasIncognitoTabs = tabList.any { it.isIncognito },
+            destinationIsHome = destIsHome,
+            activeTabIsIncognito = activeIncog,
+            tabSwitcherVisible = switcherVisible,
+            tabSwitcherShowingIncognito = switcherIncog,
+            attemptingOpenIncognito = _attemptingOpenIncognito.value
+        )
+        return IncognitoLockState.shouldSetFlagSecure(
+            blockScreenshotsInIncognito = currentSettings.blockScreenshotsInIncognito,
+            lockOverlayVisible = overlayVisible,
+            destinationIsHome = destIsHome,
+            activeTabIsIncognito = activeIncog,
+            tabSwitcherVisible = switcherVisible,
+            tabSwitcherShowingIncognito = switcherIncog
+        )
+    }
+
+    fun onIncognitoUnlockSucceeded() {
+        incognitoLockState.onUnlockSucceeded()
+        _isIncognitoLocked.value = false
+        _attemptingOpenIncognito.value = false
+        val pendingLaunch = pendingIncognitoLaunchAfterUnlock
+        pendingIncognitoLaunchAfterUnlock = null
+        if (pendingLaunch != null) {
+            performCreateNewTab(
+                incognito = true,
+                initialUrl = pendingLaunch.first,
+                titleHint = pendingLaunch.second,
+                isUserInitiated = !pendingLaunch.first.isNullOrBlank(),
+                activity = AdMobManager.currentResumedActivity()
+            )
+        } else {
+            val current = activeTab.value
+            if (current.isIncognito && !current.isStartPage && _destination.value == BrowserDestination.HOME) {
+                webViewPool.resumeTab(current.id)
+            }
+        }
+    }
+
+    fun onIncognitoUnlockFailedOrCancelled() {
+        incognitoLockState.onUnlockFailedOrCancelled()
+    }
+
+    fun useNormalTabsFromLockOverlay() {
+        _attemptingOpenIncognito.value = false
+        pendingIncognitoLaunchAfterUnlock = null
+        _tabSwitcherShowingIncognito.value = false
+        _showTabSwitcher.value = false
+        _destination.value = BrowserDestination.HOME
+        performCreateNewTab(
+            incognito = false,
+            initialUrl = null,
+            titleHint = null,
+            isUserInitiated = false,
+            activity = null
+        )
+    }
+
+    fun onBackFromIncognitoLockOverlay(): Boolean {
+        if (_attemptingOpenIncognito.value) {
+            _attemptingOpenIncognito.value = false
+            pendingIncognitoLaunchAfterUnlock = null
+            return true
+        }
+        if (_showTabSwitcher.value && _tabSwitcherShowingIncognito.value && !activeTab.value.isIncognito) {
+            _tabSwitcherShowingIncognito.value = false
+            return true
+        }
+        return false
+    }
+
+    fun pauseIncognitoWebViews() {
+        webViewPool.pauseIncognitoWebViews()
     }
 
     private fun capturePreviewForTab(tabId: String) {
@@ -1239,6 +1426,15 @@ class BrowserViewModel(
         activity: Activity? = null,
         bypassSmartLinkDeferral: Boolean = false
     ) {
+        if (incognito &&
+            _isIncognitoLocked.value &&
+            settings.value.lockIncognitoWhenLeaving &&
+            _tabs.value.any { it.isIncognito }
+        ) {
+            pendingIncognitoLaunchAfterUnlock = initialUrl to titleHint
+            _attemptingOpenIncognito.value = true
+            return
+        }
         if (isUserInitiated &&
             !initialUrl.isNullOrBlank() &&
             !bypassSmartLinkDeferral &&
@@ -1305,11 +1501,12 @@ class BrowserViewModel(
         _tabs.update { it + newTab }
         _activeTabId.value = newTab.id
         _destination.value = BrowserDestination.HOME
+        _tabSwitcherShowingIncognito.value = false
         _showTabSwitcher.value = false
         _showHistorySheet.value = false
         _findInPage.value = FindInPageState()
 
-        if (!incognito && normalizedInitialUrl.isNullOrBlank()) {
+        if (!incognito && normalizedInitialUrl.isNullOrBlank() && activity != null) {
             tryShowInterstitialAtNaturalBreak(activity, "empty_new_tab")
         }
     }
@@ -1322,9 +1519,11 @@ class BrowserViewModel(
         }
         _activeTabId.value = tabId
         _destination.value = BrowserDestination.HOME
+        _tabSwitcherShowingIncognito.value = false
         _showTabSwitcher.value = false
         _findInPage.value = FindInPageState()
-        if (wasDifferentTab && !(target.isIncognito && target.isStartPage)) {
+        val lockedIncognitoTarget = target.isIncognito && _isIncognitoLocked.value
+        if (wasDifferentTab && !lockedIncognitoTarget && !(target.isIncognito && target.isStartPage)) {
             tryShowInterstitialAtNaturalBreak(activity, "switch_tab")
         }
     }
@@ -1340,6 +1539,13 @@ class BrowserViewModel(
         pendingUserPageLoadTabIds.remove(tabId)
         _tabPreviews.update { it - tabId }
 
+        incognitoLockState.onIncognitoTabsChanged(hasRemainingIncognito)
+        _isIncognitoLocked.value = incognitoLockState.isLocked
+        if (!hasRemainingIncognito) {
+            _attemptingOpenIncognito.value = false
+            pendingIncognitoLaunchAfterUnlock = null
+        }
+
         if (remaining.isEmpty()) {
             val replacement = BrowserTab(
                 title = "Start Page",
@@ -1348,6 +1554,7 @@ class BrowserViewModel(
             )
             _tabs.value = listOf(replacement)
             _activeTabId.value = replacement.id
+            _tabSwitcherShowingIncognito.value = false
             _showTabSwitcher.value = false
         } else {
             _tabs.value = remaining
@@ -1361,18 +1568,22 @@ class BrowserViewModel(
         val currentList = _tabs.value
         val toClose = if (incognitoOnly) currentList.filter { it.isIncognito } else currentList
         val remaining = if (incognitoOnly) currentList.filterNot { it.isIncognito } else emptyList()
+        val hasRemainingIncognito = remaining.any { it.isIncognito }
 
+        webViewPool.removeTabsBatch(toClose, hasRemainingIncognito)
         toClose.forEach { tab ->
-            webViewPool.removeTab(
-                tabId = tab.id,
-                wasIncognito = tab.isIncognito,
-                hasRemainingIncognito = remaining.any { it.isIncognito }
-            )
             lastRecordedHistoryByTab.remove(tab.id)
             pendingUserPageLoadTabIds.remove(tab.id)
         }
         val closedIds = toClose.map { it.id }.toSet()
         _tabPreviews.update { it - closedIds }
+
+        incognitoLockState.onIncognitoTabsChanged(hasRemainingIncognito)
+        _isIncognitoLocked.value = incognitoLockState.isLocked
+        if (!hasRemainingIncognito) {
+            _attemptingOpenIncognito.value = false
+            pendingIncognitoLaunchAfterUnlock = null
+        }
 
         if (remaining.isEmpty()) {
             val replacement = BrowserTab(
@@ -1388,6 +1599,7 @@ class BrowserViewModel(
                 _activeTabId.value = remaining.last().id
             }
         }
+        _tabSwitcherShowingIncognito.value = false
         _showTabSwitcher.value = false
     }
 
@@ -1447,7 +1659,7 @@ class BrowserViewModel(
         if (wasBrowsingWebPage) {
             captureContinueWhereYouLeftSnapshot(tab)
         }
-        val remainingIncognito = _tabs.value.any { it.id != tab.id && it.isIncognito }
+        val remainingIncognito = _tabs.value.any { it.isIncognito }
         webViewPool.removeTab(tab.id, tab.isIncognito, remainingIncognito)
         lastRecordedHistoryByTab.remove(tab.id)
         pendingUserPageLoadTabIds.remove(tab.id)
@@ -1828,6 +2040,20 @@ class BrowserViewModel(
         viewModelScope.launch { repository.setAskCameraMicPermission(enabled) }
     }
 
+    fun updateBlockScreenshotsInIncognito(enabled: Boolean) {
+        viewModelScope.launch { repository.setBlockScreenshotsInIncognito(enabled) }
+    }
+
+    fun updateLockIncognitoWhenLeaving(enabled: Boolean) {
+        incognitoLockState.onSettingChanged(enabled)
+        _isIncognitoLocked.value = incognitoLockState.isLocked
+        if (!enabled) {
+            _attemptingOpenIncognito.value = false
+            pendingIncognitoLaunchAfterUnlock = null
+        }
+        viewModelScope.launch { repository.setLockIncognitoWhenLeaving(enabled) }
+    }
+
     fun clearBrowsingData(clearHistory: Boolean, clearCookies: Boolean, clearCache: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             if (clearHistory) {
@@ -2061,7 +2287,12 @@ class BrowserViewModel(
 
     override fun isHttpsOnlyEnabled(): Boolean = settings.value.httpsOnly
 
+    override fun onExternalSystemLaunch(reason: String) {
+        suppressIncognitoLock(reason)
+    }
+
     fun onActivityPause() {
+        incognitoLockState.onActivityPaused()
         if (_destination.value == BrowserDestination.HOME) {
             captureContinueWhereYouLeftSnapshot(activeTab.value)
         }
@@ -2069,8 +2300,10 @@ class BrowserViewModel(
     }
 
     fun onActivityResume() {
+        incognitoLockState.onActivityResumed()
         val current = activeTab.value
-        if (!current.isStartPage && _destination.value == BrowserDestination.HOME) {
+        val lockedIncognito = current.isIncognito && _isIncognitoLocked.value
+        if (!current.isStartPage && _destination.value == BrowserDestination.HOME && !lockedIncognito) {
             webViewPool.resumeTab(current.id)
         }
     }
@@ -2081,6 +2314,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(processLifecycleObserver)
         AdMobManager.setAppOpenBridge(null)
         _tabPreviews.value = emptyMap()
         (authRepository as? FirebaseAuthRepository)?.release()

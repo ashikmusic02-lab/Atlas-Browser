@@ -6,6 +6,6 @@
     <string name="nav_bookmarks">Bookmark</string>
     <string name="nav_settings">Settings</string>
     <string name="omnibox_hint">Search or enter address</string>
-    <string name="incognito_banner">Incognito mode — History, cookies, and form data are not saved</string>
+    <string name="incognito_banner">Incognito — History, cookies, and site data aren\'t saved on this device</string>
     <string name="default_notification_channel_id" translatable="false">atlas_general</string>
 </resources>

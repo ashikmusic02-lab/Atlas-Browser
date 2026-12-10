@@ -2,12 +2,17 @@ package com.example
 
 import com.example.browser.WebViewPool
 import com.example.data.remote.RemoteAppConfig
+import com.example.data.repository.BloggerThumbnailHelper
 import com.example.data.repository.GoogleDriveUrlHelper
+import com.example.data.repository.InMemoryCookieJar
 import com.example.data.repository.OgCacheLookup
+import com.example.data.repository.OgFetchOutcome
 import com.example.data.repository.OgThumbnailCacheStore
 import com.example.data.repository.OpenGraphHtmlParser
 import com.example.data.repository.OpenGraphThumbnailResolver
 import com.example.data.repository.YouTubeThumbnailHelper
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import com.example.ui.components.SiteIconDiskCache
 import com.example.ui.components.SiteIconResolver
 import com.example.ui.screens.LegalDocument
@@ -243,7 +248,10 @@ class FollowUpFixesTest {
     }
 
     @Test
-    fun `OpenGraphThumbnailResolver caches success 7d, failure 1d, caps 300KB reads, and limits concurrency to 3`() = runBlocking {
+    fun `OpenGraphThumbnailResolver caches success 7d, no-image 1h, never caches transient failure, caps 600KB reads, and limits concurrency to 3`() = runBlocking {
+        assertEquals(10L, OpenGraphThumbnailResolver.TIMEOUT_SECONDS)
+        assertEquals(6, OpenGraphThumbnailResolver.MAX_REDIRECTS)
+        assertEquals(1L * 60 * 60 * 1000, OpenGraphThumbnailResolver.FAILURE_TTL_MS)
         val store = InMemoryOgCacheStore()
         var currentNow = 1_000_000L
         val successFetches = AtomicInteger(0)
@@ -337,9 +345,37 @@ class FollowUpFixesTest {
         assertEquals("https://cdn.example.org/recovered.jpg", failExpired)
         assertEquals(2, failFetches.get())
 
-        // Verify 300KB read cap
-        assertEquals(300 * 1024, OpenGraphThumbnailResolver.MAX_HTML_BYTES)
-        val oversized = ByteArray(400 * 1024) { 'a'.code.toByte() }
+        // Transient failure (timeout/network error) must NOT be cached
+        val transientUrl = "https://example.org/og-transient-test"
+        val transientFetches = AtomicInteger(0)
+        val transientFirst = OpenGraphThumbnailResolver.resolveOutcomeInternal(
+            normalizedUrl = transientUrl,
+            cacheStore = store,
+            nowProvider = { currentNow },
+            useMemoryCache = false,
+            outcomeFetcher = {
+                transientFetches.incrementAndGet()
+                OgFetchOutcome.TransientFailure
+            }
+        )
+        assertNull(transientFirst)
+        assertEquals(OgCacheLookup.Miss, store.get(transientUrl, currentNow))
+        val transientRetry = OpenGraphThumbnailResolver.resolveOutcomeInternal(
+            normalizedUrl = transientUrl,
+            cacheStore = store,
+            nowProvider = { currentNow },
+            useMemoryCache = false,
+            outcomeFetcher = {
+                transientFetches.incrementAndGet()
+                OgFetchOutcome.Found("https://cdn.example.org/recovered-after-timeout.jpg", "og:image")
+            }
+        )
+        assertEquals("https://cdn.example.org/recovered-after-timeout.jpg", transientRetry)
+        assertEquals(2, transientFetches.get())
+
+        // Verify 600KB read cap
+        assertEquals(600 * 1024, OpenGraphThumbnailResolver.MAX_HTML_BYTES)
+        val oversized = ByteArray(700 * 1024) { 'a'.code.toByte() }
         val capped = OpenGraphThumbnailResolver.readAtMostBytes(
             ByteArrayInputStream(oversized),
             OpenGraphThumbnailResolver.MAX_HTML_BYTES
@@ -370,6 +406,202 @@ class FollowUpFixesTest {
         jobs.awaitAll()
         assertTrue("Expected peak concurrent fetches <= 3, was ${peakActive.get()}", peakActive.get() <= 3)
         assertTrue("Expected multiple concurrent fetches >= 2, was ${peakActive.get()}", peakActive.get() >= 2)
+    }
+
+    @Test
+    fun `OpenGraphHtmlParser supports itemprop, JSON-LD formats, and qualified post-body img fallbacks`() {
+        // 1. itemprop="image" and itemprop="image_url"
+        val itemPropHtml = """
+            <html><head>
+              <meta itemprop="image" content="https://cdn.example.org/itemprop-cover.jpg">
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.example.org/itemprop-cover.jpg",
+            OpenGraphHtmlParser.extractFirstImageUrl(itemPropHtml, "https://example.org/post")
+        )
+
+        val itemPropUrlHtml = """
+            <html><head>
+              <meta itemprop="image_url" content="/assets/itemprop-url.jpg">
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://example.org/assets/itemprop-url.jpg",
+            OpenGraphHtmlParser.extractFirstImageUrl(itemPropUrlHtml, "https://example.org/post")
+        )
+
+        // 2. JSON-LD string, array, object with url, and @graph
+        val jsonLdStringHtml = """
+            <html><head>
+              <script type="application/ld+json">
+                {"@context":"https://schema.org","@type":"BlogPosting","image":"https://cdn.example.org/ld-str.jpg"}
+              </script>
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.example.org/ld-str.jpg",
+            OpenGraphHtmlParser.extractFirstImageUrl(jsonLdStringHtml, "https://example.org/post")
+        )
+
+        val jsonLdArrayHtml = """
+            <html><head>
+              <script type="application/ld+json">
+                {"@type":"NewsArticle","image":["https://cdn.example.org/ld-arr-1.jpg","https://cdn.example.org/ld-arr-2.jpg"]}
+              </script>
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.example.org/ld-arr-1.jpg",
+            OpenGraphHtmlParser.extractFirstImageUrl(jsonLdArrayHtml, "https://example.org/post")
+        )
+
+        val jsonLdObjectHtml = """
+            <html><head>
+              <script type="application/ld+json">
+                {"@graph":[{"@type":"WebSite"},{"@type":"BlogPosting","image":{"@type":"ImageObject","url":"https://cdn.example.org/ld-obj.webp"}}]}
+              </script>
+            </head></html>
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.example.org/ld-obj.webp",
+            OpenGraphHtmlParser.extractFirstImageUrl(jsonLdObjectHtml, "https://example.org/post")
+        )
+
+        // 3. First qualifying <img> inside post-body / entry-content / article
+        val postBodyHtml = """
+            <html><body>
+              <header><img src="https://example.org/header-banner.jpg" width="800" height="400"></header>
+              <div class="post-body entry-content">
+                <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" />
+                <img src="https://example.org/images/author-avatar.png" class="avatar" width="300" height="300" />
+                <img src="https://example.org/images/tiny-thumb.jpg" width="120" height="120" />
+                <img src="https://example.org/images/site-logo.png" alt="Site Logo" width="400" height="400" />
+                <img src="https://example.org/images/emoji-heart.png" class="emoji" />
+                <img src="https://example.org/images/tracker-pixel.gif" />
+                <img src="https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsTest/s320/article-hero.jpg" width="320" height="240" />
+              </div>
+            </body></html>
+        """.trimIndent()
+        assertEquals(
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsTest/s1280/article-hero.jpg",
+            OpenGraphHtmlParser.extractFirstImageUrl(postBodyHtml, "https://myblog.blogspot.com/2026/05/post.html")
+        )
+
+        // Ignore data: URIs completely even inside <article>
+        val articleWithOnlyInvalid = """
+            <html><body><article>
+              <img src="data:image/png;base64,AAA" />
+              <img src="https://example.org/favicon.png" />
+            </article></body></html>
+        """.trimIndent()
+        assertNull(OpenGraphHtmlParser.extractFirstImageUrl(articleWithOnlyInvalid, "https://example.org/a"))
+    }
+
+    @Test
+    fun `BloggerThumbnailHelper upgrades sizes, rewrites m=0, builds feed urls, and parses Blogger feeds`() {
+        // Host & HTML markers
+        assertTrue(BloggerThumbnailHelper.isBloggerHost("https://myblog.blogspot.com/2026/01/hello.html"))
+        assertTrue(BloggerThumbnailHelper.hasBloggerMarkers("<meta name='generator' content='blogger' />"))
+        assertTrue(BloggerThumbnailHelper.hasBloggerMarkers("<link href='https://www.blogger.com/static/v1/widgets/style.css'>"))
+
+        // m=0 param helper preserving other query parameters
+        assertEquals(
+            "https://myblog.blogspot.com/2026/01/post.html?m=0",
+            BloggerThumbnailHelper.withMobileZeroParam("https://myblog.blogspot.com/2026/01/post.html")
+        )
+        assertEquals(
+            "https://myblog.blogspot.com/2026/01/post.html?utm=1&m=0#top",
+            BloggerThumbnailHelper.withMobileZeroParam("https://myblog.blogspot.com/2026/01/post.html?m=1&utm=1#top")
+        )
+
+        // Size upgrade rules
+        assertEquals(
+            "https://1.bp.blogspot.com/-abc/def/ghi/jkl/s1280/photo.jpg",
+            BloggerThumbnailHelper.upgradeBloggerImageUrlIfNeeded("https://1.bp.blogspot.com/-abc/def/ghi/jkl/s320/photo.jpg")
+        )
+        assertEquals(
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsKey/s1280/cover.webp",
+            BloggerThumbnailHelper.upgradeBloggerImageUrlIfNeeded("https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsKey/w400-h300-p-k-no-nu/cover.webp")
+        )
+        assertEquals(
+            "https://blogger.googleusercontent.com/img/a/AVvXsKey=w1280-h720-c",
+            BloggerThumbnailHelper.upgradeBloggerImageUrlIfNeeded("https://blogger.googleusercontent.com/img/a/AVvXsKey=w400-h300-p-k-no-nu")
+        )
+        assertEquals(
+            "https://blogger.googleusercontent.com/img/a/AVvXsKey=w1280-h720-c",
+            BloggerThumbnailHelper.upgradeBloggerImageUrlIfNeeded("https://blogger.googleusercontent.com/img/a/AVvXsKey=s320")
+        )
+        // Non-Blogger URLs remain untouched
+        assertEquals(
+            "https://cdn.example.org/images/s320/hero.jpg",
+            BloggerThumbnailHelper.upgradeBloggerImageUrlIfNeeded("https://cdn.example.org/images/s320/hero.jpg")
+        )
+
+        // Feed URL construction
+        assertEquals(
+            "https://www.customblog.com/feeds/posts/default?alt=json&max-results=1&path=%2F2026%2F05%2Fstory.html",
+            BloggerThumbnailHelper.buildBloggerFeedUrl("https://www.customblog.com/2026/05/story.html?m=1")
+        )
+
+        // Feed JSON extraction: prefers media$thumbnail.url, upgrades size
+        val feedWithThumb = """
+            {
+              "feed": {
+                "entry": [{
+                  "media${'$'}thumbnail": {"url": "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsKey/s72-c/thumb.jpg"},
+                  "content": {"${'$'}t": "<p>Text</p><img src=\"https://cdn.example.org/body.jpg\">"}
+                }]
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsKey/s1280/thumb.jpg",
+            BloggerThumbnailHelper.extractImageFromBloggerFeedJson(feedWithThumb, "https://myblog.blogspot.com/2026/05/story.html")
+        )
+
+        // Feed JSON extraction: falls back to first <img> in content.$t
+        val feedWithBodyImgOnly = """
+            {
+              "feed": {
+                "entry": [{
+                  "content": {"${'$'}t": "<div><img src=\"https://3.bp.blogspot.com/-abc/xyz/s640/post-photo.png\" width=\"640\" height=\"360\" /></div>"}
+                }]
+              }
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://3.bp.blogspot.com/-abc/xyz/s1280/post-photo.png",
+            BloggerThumbnailHelper.extractImageFromBloggerFeedJson(feedWithBodyImgOnly, "https://myblog.blogspot.com/2026/05/story.html")
+        )
+    }
+
+    @Test
+    fun `InMemoryCookieJar persists valid host cookies and discards expired ones`() {
+        val jar = InMemoryCookieJar()
+        val url = "https://myblog.blogspot.com/2026/05/post.html".toHttpUrl()
+        val validCookie = Cookie.Builder()
+            .domain("blogspot.com")
+            .path("/")
+            .name("session")
+            .value("abc123")
+            .expiresAt(System.currentTimeMillis() + 60_000L)
+            .secure()
+            .build()
+        val expiredCookie = Cookie.Builder()
+            .domain("blogspot.com")
+            .path("/")
+            .name("stale")
+            .value("old")
+            .expiresAt(System.currentTimeMillis() - 1_000L)
+            .secure()
+            .build()
+
+        jar.saveFromResponse(url, listOf(validCookie, expiredCookie))
+        val loaded = jar.loadForRequest(url)
+        assertEquals(1, loaded.size)
+        assertEquals("session", loaded.first().name)
+        assertEquals("abc123", loaded.first().value)
     }
 
     @Test

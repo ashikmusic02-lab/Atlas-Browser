@@ -96,9 +96,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.MainActivity
 import com.example.ads.AdMobBannerView
 import com.example.browser.BrowserDestination
+import com.example.browser.IncognitoLockState
 import com.example.browser.WebPermissionPrompt
 import com.example.data.preferences.ThemeMode
 import com.example.ui.components.AddBookmarkDialog
@@ -109,11 +112,13 @@ import com.example.ui.components.DownloadConfirmationDialog
 import com.example.ui.components.WebPermissionDialog
 import com.example.ui.components.WebViewViewport
 import com.example.ui.screens.BookmarksScreen
+import com.example.ui.screens.DeviceAuthSupport
 import com.example.ui.screens.DiscoverDetailSheet
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HistorySheet
 import com.example.ui.screens.HomeStartScreen
+import com.example.ui.screens.IncognitoLockOverlay
 import com.example.ui.screens.LegalDocument
 import com.example.ui.screens.LegalDocumentReaderScreen
 import com.example.ui.screens.SettingsScreen
@@ -167,6 +172,9 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val foregroundNotification by viewModel.foregroundNotification.collectAsStateWithLifecycle()
     val showColdStartSplash by viewModel.showColdStartSplash.collectAsStateWithLifecycle()
     val isAppReadyForSplash by viewModel.isAppReadyForSplash.collectAsStateWithLifecycle()
+    val tabSwitcherShowingIncognito by viewModel.tabSwitcherShowingIncognito.collectAsStateWithLifecycle()
+    val isIncognitoLocked by viewModel.isIncognitoLocked.collectAsStateWithLifecycle()
+    val showIncognitoLockOverlay by viewModel.showIncognitoLockOverlay.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context.findActivity() }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -209,6 +217,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
         val mimeFilter = req.acceptTypes.filter { it.isNotBlank() }.toTypedArray()
             .ifEmpty { arrayOf("*/*") }
         com.example.ads.AdMobManager.suppressNextAppOpen("file_picker")
+        viewModel.suppressIncognitoLock("file_picker")
         if (req.allowMultiple) {
             multiDocLauncher.launch(mimeFilter)
         } else {
@@ -236,10 +245,68 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
         viewModel.onNotificationPermissionResult(granted)
     }
 
+    val confirmCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.onIncognitoUnlockSucceeded()
+        } else {
+            viewModel.onIncognitoUnlockFailedOrCancelled()
+        }
+    }
+
+    val triggerIncognitoUnlockPrompt: () -> Unit = {
+        val fragmentActivity = hostActivity as? FragmentActivity
+        if (fragmentActivity != null) {
+            DeviceAuthSupport.launchIncognitoAuthPrompt(
+                activity = fragmentActivity,
+                confirmCredentialLauncher = confirmCredentialLauncher,
+                onStartSystemPrompt = {
+                    com.example.ads.AdMobManager.suppressNextAppOpen("biometric_prompt")
+                    viewModel.suppressIncognitoLock("biometric_prompt")
+                },
+                onSuccess = viewModel::onIncognitoUnlockSucceeded,
+                onFailureOrCancel = viewModel::onIncognitoUnlockFailedOrCancelled
+            )
+        }
+    }
+
+    var hasAutoPromptedLockOverlay by remember { mutableStateOf(false) }
+    LaunchedEffect(showIncognitoLockOverlay, showColdStartSplash) {
+        if (showIncognitoLockOverlay && !showColdStartSplash) {
+            if (!hasAutoPromptedLockOverlay) {
+                hasAutoPromptedLockOverlay = true
+                triggerIncognitoUnlockPrompt()
+            }
+        } else if (!showIncognitoLockOverlay) {
+            hasAutoPromptedLockOverlay = false
+        }
+    }
+
+    LaunchedEffect(isIncognitoLocked, showIncognitoLockOverlay) {
+        if (isIncognitoLocked || showIncognitoLockOverlay) {
+            viewModel.pauseIncognitoWebViews()
+        }
+    }
+
+    val shouldSecureWindow = IncognitoLockState.shouldSetFlagSecure(
+        blockScreenshotsInIncognito = settings.blockScreenshotsInIncognito,
+        lockOverlayVisible = showIncognitoLockOverlay,
+        destinationIsHome = destination == BrowserDestination.HOME,
+        activeTabIsIncognito = activeTab.isIncognito,
+        tabSwitcherVisible = showTabSwitcher,
+        tabSwitcherShowingIncognito = tabSwitcherShowingIncognito
+    )
+    val mainActivity = hostActivity as? MainActivity
+    LaunchedEffect(mainActivity, shouldSecureWindow) {
+        mainActivity?.updateSecureWindowFlag(shouldSecureWindow)
+    }
+
     val requestOrOpenNotificationSettings: () -> Unit = {
         val currentState = notificationPermissionState
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !currentState.osPermissionGranted) {
             com.example.ads.AdMobManager.suppressNextAppOpen("notification_permission")
+            viewModel.suppressIncognitoLock("notification_permission")
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             val settingsIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
@@ -249,6 +316,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                 data = Uri.fromParts("package", context.packageName, null)
             }
             com.example.ads.AdMobManager.suppressNextAppOpen("notification_settings")
+            viewModel.suppressIncognitoLock("notification_settings")
             runCatching { context.startActivity(settingsIntent) }
                 .onFailure { runCatching { context.startActivity(fallbackIntent) } }
         }
@@ -257,6 +325,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val shareActivePage: () -> Unit = {
         if (!activeTab.isStartPage && activeTab.url.isNotBlank()) {
             com.example.ads.AdMobManager.suppressNextAppOpen("share_sheet")
+            viewModel.suppressIncognitoLock("share_sheet")
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
@@ -338,9 +407,9 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     }
 
     val componentActivity = hostActivity as? ComponentActivity
-    LaunchedEffect(componentActivity, showColdStartSplash, isDarkTheme) {
+    LaunchedEffect(componentActivity, showColdStartSplash, showIncognitoLockOverlay, isDarkTheme) {
         componentActivity?.let { activity ->
-            if (showColdStartSplash || isDarkTheme) {
+            if (showColdStartSplash || showIncognitoLockOverlay || isDarkTheme) {
                 activity.enableEdgeToEdge(
                     statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
                     navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -397,6 +466,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                 onClearBrowsingData = { showClearDataDialog = true },
                                 onOpenSettings = { viewModel.selectDestination(BrowserDestination.SETTINGS) },
                                 onShowMessage = viewModel::showMessage,
+                                onSuppressIncognitoLock = { viewModel.suppressIncognitoLock("omnibox_share") },
                                 modifier = Modifier.statusBarsPadding()
                             )
                         }
@@ -550,7 +620,9 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                         discoverPreview = discoverPreviewItems,
                                         announcementBanner = activeAnnouncementBanner,
                                         maintenanceMode = remoteAppConfig.maintenanceMode,
+                                        isIncognitoMultiProfileSupported = viewModel.isIncognitoMultiProfileSupported,
                                         onDismissAnnouncement = viewModel::dismissAnnouncementBanner,
+                                        onSuppressIncognitoLock = { viewModel.suppressIncognitoLock("voice_search") },
                                         onFocusOmnibox = { omniboxFocusTrigger += 1 },
                                         onSubmitSearchOrUrl = viewModel::submitOmniboxInput,
                                         onOpenAiMode = viewModel::openAiMode,
@@ -576,7 +648,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                             viewModel.setHistorySheetVisible(true)
                                         }
                                     )
-                                } else {
+                                } else if (!(activeTab.isIncognito && showIncognitoLockOverlay)) {
                                     WebViewViewport(
                                         tab = activeTab,
                                         settings = settings,
@@ -587,7 +659,8 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                         onFindNext = viewModel::findNextMatch,
                                         onCloseFindInPage = { viewModel.toggleFindInPage(false) },
                                         onRetry = viewModel::retryFailedPage,
-                                        onGoHome = { viewModel.goHomeInActiveTab(hostActivity) }
+                                        onGoHome = { viewModel.goHomeInActiveTab(hostActivity) },
+                                        isIncognitoLocked = isIncognitoLocked
                                     )
                                 }
                             }
@@ -623,7 +696,8 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                 DownloadsScreen(
                                     downloads = downloads,
                                     onRefresh = viewModel::refreshDownloadStatuses,
-                                    onDeleteRecord = viewModel::deleteDownloadRecord
+                                    onDeleteRecord = viewModel::deleteDownloadRecord,
+                                    onSuppressIncognitoLock = { viewModel.suppressIncognitoLock("downloads_external") }
                                 )
                             }
 
@@ -659,6 +733,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                             !notificationPermissionState.osPermissionGranted
                                         ) {
                                             com.example.ads.AdMobManager.suppressNextAppOpen("notification_permission")
+                                            viewModel.suppressIncognitoLock("notification_permission")
                                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     },
@@ -669,6 +744,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                             !notificationPermissionState.osPermissionGranted
                                         ) {
                                             com.example.ads.AdMobManager.suppressNextAppOpen("notification_permission")
+                                            viewModel.suppressIncognitoLock("notification_permission")
                                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     },
@@ -681,6 +757,8 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     onToggleDefaultDesktopMode = viewModel::updateDefaultDesktopMode,
                                     onToggleAskLocation = viewModel::updateAskLocationPermission,
                                     onToggleAskCameraMic = viewModel::updateAskCameraMicPermission,
+                                    onToggleBlockScreenshotsInIncognito = viewModel::updateBlockScreenshotsInIncognito,
+                                    onToggleLockIncognitoWhenLeaving = viewModel::updateLockIncognitoWhenLeaving,
                                     onOpenHistory = { viewModel.setHistorySheetVisible(true) },
                                     onOpenClearDataDialog = { showClearDataDialog = true },
                                     onOpenPrivacyPolicy = {
@@ -707,6 +785,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                     onCloseAllTabs = { incognitoOnly ->
                         viewModel.closeAllTabs(incognitoOnly = incognitoOnly)
                     },
+                    onShowingIncognitoChanged = viewModel::updateTabSwitcherShowingIncognito,
                     onDismiss = { viewModel.setTabSwitcherVisible(false) }
                 )
             }
@@ -745,6 +824,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     viewModel.resolvePermissionPrompt(true)
                                 } else {
                                     com.example.ads.AdMobManager.suppressNextAppOpen("location_permission")
+                                    viewModel.suppressIncognitoLock("location_permission")
                                     locationPermissionLauncher.launch(
                                         Manifest.permission.ACCESS_COARSE_LOCATION
                                     )
@@ -763,6 +843,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     viewModel.resolvePermissionPrompt(true)
                                 } else {
                                     com.example.ads.AdMobManager.suppressNextAppOpen("media_permission")
+                                    viewModel.suppressIncognitoLock("media_permission")
                                     mediaPermissionLauncher.launch(missing.toTypedArray())
                                 }
                             }
@@ -882,6 +963,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                     },
                     onOpenMailto = { mailtoUri ->
                         com.example.ads.AdMobManager.suppressNextAppOpen("legal_mailto")
+                        viewModel.suppressIncognitoLock("legal_mailto")
                         val mailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse(mailtoUri))
                         runCatching { context.startActivity(mailIntent) }
                             .onFailure {
@@ -914,6 +996,21 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+            }
+
+            if (showIncognitoLockOverlay) {
+                BackHandler(enabled = true) {
+                    if (!viewModel.onBackFromIncognitoLockOverlay()) {
+                        hostActivity?.moveTaskToBack(true)
+                    }
+                }
+                IncognitoLockOverlay(
+                    onUnlockClick = triggerIncognitoUnlockPrompt,
+                    onUseNormalTabsClick = viewModel::useNormalTabsFromLockOverlay,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(150f)
+                )
             }
 
             if (showColdStartSplash) {

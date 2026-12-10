@@ -54,6 +54,7 @@ fun DownloadsScreen(
     downloads: List<DownloadEntity>,
     onRefresh: () -> Unit,
     onDeleteRecord: (Long) -> Unit,
+    onSuppressIncognitoLock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -98,6 +99,7 @@ fun DownloadsScreen(
                         onClick = {
                             try {
                                 com.example.ads.AdMobManager.suppressNextAppOpen("view_downloads")
+                                onSuppressIncognitoLock()
                                 context.startActivity(
                                     Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                                 )
@@ -170,6 +172,7 @@ fun DownloadsScreen(
                                 if (contentUri != null) {
                                     try {
                                         com.example.ads.AdMobManager.suppressNextAppOpen("open_downloaded_file")
+                                        onSuppressIncognitoLock()
                                         val intent = Intent(Intent.ACTION_VIEW).apply {
                                             setDataAndType(contentUri, item.mimeType)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -178,6 +181,7 @@ fun DownloadsScreen(
                                     } catch (_: Exception) {
                                         try {
                                             com.example.ads.AdMobManager.suppressNextAppOpen("view_downloads_fallback")
+                                            onSuppressIncognitoLock()
                                             context.startActivity(
                                                 Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                                             )
@@ -187,6 +191,7 @@ fun DownloadsScreen(
                                 } else {
                                     try {
                                         com.example.ads.AdMobManager.suppressNextAppOpen("view_downloads")
+                                        onSuppressIncognitoLock()
                                         context.startActivity(
                                             Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
                                         )

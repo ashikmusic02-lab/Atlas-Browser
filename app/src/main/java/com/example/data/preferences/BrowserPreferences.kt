@@ -48,7 +48,9 @@ data class BrowserSettings(
     val doNotTrack: Boolean = true,
     val defaultDesktopMode: Boolean = false,
     val askLocationPermission: Boolean = true,
-    val askCameraMicPermission: Boolean = true
+    val askCameraMicPermission: Boolean = true,
+    val blockScreenshotsInIncognito: Boolean = true,
+    val lockIncognitoWhenLeaving: Boolean = false
 )
 
 data class SavedTabsSnapshot(
@@ -79,6 +81,8 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
         val DEFAULT_DESKTOP_MODE = booleanPreferencesKey("default_desktop_mode")
         val ASK_LOCATION_PERMISSION = booleanPreferencesKey("ask_location_permission")
         val ASK_CAMERA_MIC_PERMISSION = booleanPreferencesKey("ask_camera_mic_permission")
+        val BLOCK_SCREENSHOTS_IN_INCOGNITO = booleanPreferencesKey("block_screenshots_in_incognito")
+        val LOCK_INCOGNITO_WHEN_LEAVING = booleanPreferencesKey("lock_incognito_when_leaving")
         val SAVED_TABS_JSON = stringPreferencesKey("saved_tabs_json")
         val SAVED_ACTIVE_TAB_ID = stringPreferencesKey("saved_active_tab_id")
         val INSTALL_REFERRER_COMPLETED = booleanPreferencesKey("install_referrer_completed")
@@ -115,7 +119,9 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
             doNotTrack = prefs[Keys.DO_NOT_TRACK] ?: true,
             defaultDesktopMode = prefs[Keys.DEFAULT_DESKTOP_MODE] ?: false,
             askLocationPermission = prefs[Keys.ASK_LOCATION_PERMISSION] ?: true,
-            askCameraMicPermission = prefs[Keys.ASK_CAMERA_MIC_PERMISSION] ?: true
+            askCameraMicPermission = prefs[Keys.ASK_CAMERA_MIC_PERMISSION] ?: true,
+            blockScreenshotsInIncognito = prefs[Keys.BLOCK_SCREENSHOTS_IN_INCOGNITO] ?: true,
+            lockIncognitoWhenLeaving = prefs[Keys.LOCK_INCOGNITO_WHEN_LEAVING] ?: false
         )
     }
 
@@ -250,6 +256,14 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
 
     suspend fun setAskCameraMicPermission(enabled: Boolean) {
         context.browserDataStore.edit { it[Keys.ASK_CAMERA_MIC_PERMISSION] = enabled }
+    }
+
+    suspend fun setBlockScreenshotsInIncognito(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.BLOCK_SCREENSHOTS_IN_INCOGNITO] = enabled }
+    }
+
+    suspend fun setLockIncognitoWhenLeaving(enabled: Boolean) {
+        context.browserDataStore.edit { it[Keys.LOCK_INCOGNITO_WHEN_LEAVING] = enabled }
     }
 
     override val notificationPreferencesFlow: Flow<NotificationPreferences> =

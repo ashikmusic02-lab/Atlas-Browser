@@ -109,7 +109,9 @@ fun HomeStartScreen(
     discoverPreview: List<DiscoverItem>,
     announcementBanner: String? = null,
     maintenanceMode: Boolean = false,
+    isIncognitoMultiProfileSupported: Boolean = true,
     onDismissAnnouncement: () -> Unit = {},
+    onSuppressIncognitoLock: () -> Unit = {},
     onFocusOmnibox: () -> Unit,
     onSubmitSearchOrUrl: (String) -> Unit,
     onOpenAiMode: () -> Unit,
@@ -123,7 +125,10 @@ fun HomeStartScreen(
     modifier: Modifier = Modifier
 ) {
     if (isIncognito) {
-        IncognitoHomeStartView(modifier = modifier)
+        IncognitoHomeStartView(
+            isMultiProfileSupported = isIncognitoMultiProfileSupported,
+            modifier = modifier
+        )
         return
     }
 
@@ -235,6 +240,7 @@ fun HomeStartScreen(
                                     putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to search")
                                 }
                                 AdMobManager.suppressNextAppOpen("voice_search")
+                                onSuppressIncognitoLock()
                                 try {
                                     voiceSearchLauncher.launch(voiceIntent)
                                 } catch (_: ActivityNotFoundException) {
@@ -717,6 +723,7 @@ private fun HomeActionPill(
 
 @Composable
 private fun IncognitoHomeStartView(
+    isMultiProfileSupported: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -744,11 +751,22 @@ private fun IncognitoHomeStartView(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "History, cookies and form data are not saved after you close incognito tabs.",
+                text = "Ujan won't save your browsing history, cookies or site data on this device. Websites, your employer or your internet provider may still see your activity.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = IncognitoMuted,
                 textAlign = TextAlign.Center
             )
+            if (!isMultiProfileSupported) {
+                Text(
+                    text = "This device's WebView version cannot fully separate Incognito cookies. Update Android System WebView for stronger privacy.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = IncognitoMuted.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .testTag("incognito_multiprofile_unsupported_notice")
+                )
+            }
         }
     }
 }

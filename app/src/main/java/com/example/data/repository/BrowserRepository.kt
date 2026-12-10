@@ -125,6 +125,8 @@ class BrowserRepository(
     suspend fun setDefaultDesktopMode(enabled: Boolean) = preferences.setDefaultDesktopMode(enabled)
     suspend fun setAskLocationPermission(enabled: Boolean) = preferences.setAskLocationPermission(enabled)
     suspend fun setAskCameraMicPermission(enabled: Boolean) = preferences.setAskCameraMicPermission(enabled)
+    suspend fun setBlockScreenshotsInIncognito(enabled: Boolean) = preferences.setBlockScreenshotsInIncognito(enabled)
+    suspend fun setLockIncognitoWhenLeaving(enabled: Boolean) = preferences.setLockIncognitoWhenLeaving(enabled)
 
     suspend fun loadOrInitAdState(nowMs: Long = System.currentTimeMillis()) =
         preferences.loadOrInitAdState(nowMs)

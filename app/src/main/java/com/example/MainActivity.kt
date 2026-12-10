@@ -3,13 +3,14 @@ package com.example
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.SideEffect
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.fragment.app.FragmentActivity
 import com.example.notifications.ForegroundNotificationBus
 import com.example.notifications.NotificationChannelManager
 import com.example.notifications.NotificationPayloadParser
@@ -17,7 +18,7 @@ import com.example.ui.AtlasBrowserApp
 import com.example.ui.BrowserViewModel
 import com.example.ui.BrowserViewModelFactory
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels {
         BrowserViewModelFactory(application)
@@ -59,6 +60,15 @@ class MainActivity : ComponentActivity() {
         com.example.ads.AdMobManager.onAppResumed(this)
         viewModel.refreshNotificationPermissionState()
         viewModel.onActivityResume()
+        updateSecureWindowFlag(viewModel.computeShouldSecureWindow())
+    }
+
+    internal fun updateSecureWindowFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
     }
 
     override fun onPause() {

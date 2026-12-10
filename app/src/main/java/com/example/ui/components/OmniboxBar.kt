@@ -123,6 +123,7 @@ fun BrowserTopBar(
     onClearBrowsingData: () -> Unit,
     onOpenSettings: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onSuppressIncognitoLock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -662,6 +663,7 @@ fun BrowserTopBar(
                                 if (!activeTab.isStartPage && urlForCopyOrShare == activeTab.url) {
                                     onShareUrl()
                                 } else if (urlForCopyOrShare.isNotBlank()) {
+                                    onSuppressIncognitoLock()
                                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_TEXT, urlForCopyOrShare)

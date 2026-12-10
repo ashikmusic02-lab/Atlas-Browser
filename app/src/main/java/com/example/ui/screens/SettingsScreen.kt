@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Https
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Policy
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
@@ -84,14 +87,18 @@ fun SettingsScreen(
     onToggleDefaultDesktopMode: (Boolean) -> Unit,
     onToggleAskLocation: (Boolean) -> Unit,
     onToggleAskCameraMic: (Boolean) -> Unit,
+    onToggleBlockScreenshotsInIncognito: (Boolean) -> Unit,
+    onToggleLockIncognitoWhenLeaving: (Boolean) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenClearDataDialog: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onOpenTermsAndConditions: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showSearchEnginePicker by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var showDeviceLockRequiredDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -248,6 +255,32 @@ fun SettingsScreen(
                         onCheckedChange = onToggleJavaScript,
                         testTag = "setting_javascript"
                     )
+                    HorizontalDivider(thickness = 0.5.dp)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.VisibilityOff,
+                        title = "Block screenshots in Incognito",
+                        subtitle = "Prevent screenshots, screen recording, and app switcher previews in Incognito",
+                        checked = settings.blockScreenshotsInIncognito,
+                        onCheckedChange = onToggleBlockScreenshotsInIncognito,
+                        testTag = "setting_block_screenshots_incognito"
+                    )
+                    HorizontalDivider(thickness = 0.5.dp)
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Lock,
+                        title = "Lock Incognito tabs when I leave the app",
+                        subtitle = "Require fingerprint, face, or screen lock when returning to Incognito",
+                        checked = settings.lockIncognitoWhenLeaving,
+                        onCheckedChange = { wantEnable ->
+                            if (!wantEnable) {
+                                onToggleLockIncognitoWhenLeaving(false)
+                            } else if (DeviceAuthSupport.canAuthenticateWithDeviceLock(context)) {
+                                onToggleLockIncognitoWhenLeaving(true)
+                            } else {
+                                showDeviceLockRequiredDialog = true
+                            }
+                        },
+                        testTag = "setting_lock_incognito_when_leaving"
+                    )
                 }
             }
 
@@ -400,6 +433,19 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showThemePicker = false }) {
                     Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showDeviceLockRequiredDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeviceLockRequiredDialog = false },
+            title = { Text("Screen lock required") },
+            text = { Text(DeviceAuthSupport.MESSAGE_DEVICE_LOCK_REQUIRED) },
+            confirmButton = {
+                TextButton(onClick = { showDeviceLockRequiredDialog = false }) {
+                    Text("OK")
                 }
             }
         )

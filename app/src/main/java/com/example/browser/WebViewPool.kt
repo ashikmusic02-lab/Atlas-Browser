@@ -10,6 +10,8 @@ import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -23,6 +25,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
@@ -50,6 +53,7 @@ interface WebViewCallbacks {
     fun onExitFullscreenView()
     fun onOpenExternalUrl(url: String)
     fun isHttpsOnlyEnabled(): Boolean
+    fun onExternalSystemLaunch(reason: String) {}
 }
 
 class WebViewPool(private val appContext: Context) {
@@ -59,8 +63,10 @@ class WebViewPool(private val appContext: Context) {
     private val incognitoByTab = mutableMapOf<String, Boolean>()
     private val latestSettingsByTab = mutableMapOf<String, BrowserSettings>()
     private val desktopScriptByTab = mutableMapOf<String, ScriptHandler>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
+        const val INCOGNITO_PROFILE_NAME = "ujan_incognito"
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val SAFE_EXTERNAL_SCHEMES = setOf("tel", "mailto", "sms", "geo")
@@ -105,6 +111,10 @@ class WebViewPool(private val appContext: Context) {
         """
     }
 
+    fun isMultiProfileSupported(): Boolean = runCatching {
+        WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    }.getOrDefault(false)
+
     @SuppressLint("SetJavaScriptEnabled")
     fun getOrCreateWebView(
         tab: BrowserTab,
@@ -122,6 +132,9 @@ class WebViewPool(private val appContext: Context) {
         latestSettingsByTab[tab.id] = settings
 
         val webView = WebView(appContext).apply {
+            if (tab.isIncognito && isMultiProfileSupported()) {
+                runCatching { WebViewCompat.setProfile(this, INCOGNITO_PROFILE_NAME) }
+            }
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -208,6 +221,7 @@ class WebViewPool(private val appContext: Context) {
                     if (scheme in SAFE_EXTERNAL_SCHEMES) {
                         try {
                             com.example.ads.AdMobManager.suppressNextAppOpen("external_scheme")
+                            callbacks.onExternalSystemLaunch("external_scheme")
                             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
@@ -220,6 +234,7 @@ class WebViewPool(private val appContext: Context) {
                     if (scheme == "intent") {
                         try {
                             com.example.ads.AdMobManager.suppressNextAppOpen("intent_scheme")
+                            callbacks.onExternalSystemLaunch("intent_scheme")
                             val parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME).apply {
                                 component = null
                                 selector = null
@@ -401,10 +416,11 @@ class WebViewPool(private val appContext: Context) {
         latestSettingsByTab[tabId] = settings
 
         val targetUa = if (isDesktopMode) DESKTOP_USER_AGENT else null
+        val multiProfile = isMultiProfileSupported()
 
         webView.settings.apply {
             javaScriptEnabled = settings.javaScriptEnabled
-            domStorageEnabled = !isIncognito
+            domStorageEnabled = !isIncognito || multiProfile
             saveFormData = !isIncognito
             javaScriptCanOpenWindowsAutomatically = !settings.blockPopups
             setSupportMultipleWindows(false)
@@ -432,7 +448,11 @@ class WebViewPool(private val appContext: Context) {
             if (userAgentString != targetUa) {
                 userAgentString = targetUa
             }
-            cacheMode = if (isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+            cacheMode = if (isIncognito && !multiProfile) {
+                WebSettings.LOAD_NO_CACHE
+            } else {
+                WebSettings.LOAD_DEFAULT
+            }
         }
 
         if (isIncognito) {
@@ -479,8 +499,28 @@ class WebViewPool(private val appContext: Context) {
             webView.setInitialScale(0)
         }
 
-        CookieManager.getInstance().setAcceptCookie(!isIncognito)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        if (isIncognito) {
+            if (multiProfile) {
+                val incogCookieManager = runCatching {
+                    WebViewCompat.getProfile(webView).cookieManager
+                }.getOrNull() ?: runCatching {
+                    ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE_NAME).cookieManager
+                }.getOrNull()
+                incogCookieManager?.let { cm ->
+                    runCatching {
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(webView, false)
+                    }
+                }
+            } else {
+                runCatching {
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+                }
+            }
+        } else {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        }
     }
 
     fun loadUrl(tabId: String, url: String, settings: BrowserSettings) {
@@ -542,8 +582,39 @@ class WebViewPool(private val appContext: Context) {
         webViews.values.forEach { it.onPause() }
     }
 
+    fun pauseIncognitoWebViews() {
+        webViews.forEach { (id, wv) ->
+            if (incognitoByTab[id] == true) {
+                wv.onPause()
+            }
+        }
+    }
+
     fun resumeTab(tabId: String) {
         webViews[tabId]?.onResume()
+    }
+
+    fun deleteIncognitoProfileWithRetry() {
+        if (isMultiProfileSupported()) {
+            try {
+                ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE_NAME)
+            } catch (_: Throwable) {
+                mainHandler.postDelayed({
+                    runCatching { ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE_NAME) }
+                }, 250L)
+            }
+        } else {
+            runCatching {
+                CookieManager.getInstance().removeSessionCookies(null)
+                CookieManager.getInstance().flush()
+            }
+        }
+    }
+
+    fun cleanupLeftoverIncognitoProfile() {
+        if (isMultiProfileSupported()) {
+            deleteIncognitoProfileWithRetry()
+        }
     }
 
     fun removeTab(tabId: String, wasIncognito: Boolean, hasRemainingIncognito: Boolean) {
@@ -555,8 +626,24 @@ class WebViewPool(private val appContext: Context) {
             destroyWebViewSafely(wv, clearData = wasIncognito)
         }
         if (wasIncognito && !hasRemainingIncognito) {
-            CookieManager.getInstance().removeSessionCookies(null)
-            CookieManager.getInstance().flush()
+            deleteIncognitoProfileWithRetry()
+        }
+    }
+
+    fun removeTabsBatch(closingTabs: List<BrowserTab>, hasRemainingIncognito: Boolean) {
+        var closedAnyIncognito = false
+        closingTabs.forEach { tab ->
+            if (tab.isIncognito) closedAnyIncognito = true
+            desktopModeByTab.remove(tab.id)
+            incognitoByTab.remove(tab.id)
+            latestSettingsByTab.remove(tab.id)
+            desktopScriptByTab.remove(tab.id)?.let { runCatching { it.remove() } }
+            webViews.remove(tab.id)?.let { wv ->
+                destroyWebViewSafely(wv, clearData = tab.isIncognito)
+            }
+        }
+        if (closedAnyIncognito && !hasRemainingIncognito) {
+            deleteIncognitoProfileWithRetry()
         }
     }
 

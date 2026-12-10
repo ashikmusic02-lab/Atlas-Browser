@@ -62,6 +62,7 @@ fun WebViewViewport(
     onCloseFindInPage: () -> Unit,
     onRetry: () -> Unit,
     onGoHome: () -> Unit,
+    isIncognitoLocked: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -143,8 +144,12 @@ fun WebViewViewport(
             }
         }
 
-        androidx.compose.runtime.LaunchedEffect(tab.id) {
-            webViewPool.pauseInactiveTabs(tab.id)
+        androidx.compose.runtime.LaunchedEffect(tab.id, isIncognitoLocked) {
+            if (tab.isIncognito && isIncognitoLocked) {
+                webViewPool.pauseIncognitoWebViews()
+            } else {
+                webViewPool.pauseInactiveTabs(tab.id)
+            }
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
