@@ -36,15 +36,25 @@ class FirebaseAuthRepository(
     override val availability: FirebaseAvailability
         get() = firebaseProvider.availability
 
-    private val _currentUser = MutableStateFlow(firebaseProvider.auth?.currentUser?.toBrowserUser())
+    private val _currentUser = MutableStateFlow<BrowserUser?>(null)
     override val currentUser: StateFlow<BrowserUser?> = _currentUser.asStateFlow()
+
+    @Volatile
+    private var observerStarted = false
 
     private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         _currentUser.value = firebaseAuth.currentUser?.toBrowserUser()
     }
 
-    init {
-        firebaseProvider.auth?.addAuthStateListener(authStateListener)
+    override fun initializeObserver() {
+        if (observerStarted) return
+        val auth = firebaseProvider.auth ?: return
+        synchronized(this) {
+            if (observerStarted) return
+            observerStarted = true
+            _currentUser.value = auth.currentUser?.toBrowserUser()
+            auth.addAuthStateListener(authStateListener)
+        }
     }
 
     override suspend fun attemptSilentSignIn(context: Context): Result<BrowserUser?> {

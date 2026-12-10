@@ -143,6 +143,21 @@ class BrowserRepository(
     suspend fun recordFullScreenAdShown(nowMs: Long, isAppOpen: Boolean) =
         preferences.recordFullScreenAdShown(nowMs, isAppOpen)
 
+    val defaultBrowserPromptState: Flow<com.example.data.preferences.DefaultBrowserPromptState> =
+        preferences.defaultBrowserPromptStateFlow
+
+    suspend fun incrementAppLaunchCount(): Int =
+        preferences.incrementAppLaunchCount()
+
+    suspend fun markWebPageOpened() =
+        preferences.markWebPageOpened()
+
+    suspend fun recordDefaultBrowserPromptDismissed(nowMs: Long = System.currentTimeMillis()) =
+        preferences.recordDefaultBrowserPromptDismissed(nowMs)
+
+    suspend fun markDefaultBrowserPromptCompleted() =
+        preferences.markDefaultBrowserPromptCompleted()
+
     val smartLinkStateStore: com.example.smartlink.SmartLinkStateStore
         get() = preferences
 

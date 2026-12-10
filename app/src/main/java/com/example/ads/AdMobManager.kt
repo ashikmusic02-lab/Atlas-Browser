@@ -138,6 +138,14 @@ object AdMobManager {
 
     private var isShowingFullScreenAd = false
 
+    private val _isInterstitialLoadingOrShowing = MutableStateFlow(false)
+    val isInterstitialLoadingOrShowing: StateFlow<Boolean> = _isInterstitialLoadingOrShowing.asStateFlow()
+
+    private fun refreshInterstitialLoadingOrShowing() {
+        _isInterstitialLoadingOrShowing.value =
+            isShowingFullScreenAd || interstitialLoading || pendingInterstitialWaiter != null
+    }
+
     private val adRequestsCount = AtomicInteger(0)
     private val adLoadSuccessCount = AtomicInteger(0)
     private val adLoadFailureCount = AtomicInteger(0)
@@ -363,6 +371,7 @@ object AdMobManager {
 
         interstitialRetryJob?.cancel()
         interstitialLoading = true
+        refreshInterstitialLoadingOrShowing()
         adRequestsCount.incrementAndGet()
         debugLog("interstitial_requested")
 
@@ -381,6 +390,7 @@ object AdMobManager {
                     debugLog("interstitial_loaded")
                     val waiter = pendingInterstitialWaiter
                     pendingInterstitialWaiter = null
+                    refreshInterstitialLoadingOrShowing()
                     waiter?.invoke(ad)
                 }
 
@@ -392,6 +402,7 @@ object AdMobManager {
                     adLoadFailureCount.incrementAndGet()
                     val waiter = pendingInterstitialWaiter
                     pendingInterstitialWaiter = null
+                    refreshInterstitialLoadingOrShowing()
                     waiter?.invoke(null)
                     val delayMs = AdPolicyEngine.nextBackoffDelayMs(interstitialFailedAttempts)
                     if (delayMs != null) {
@@ -548,6 +559,7 @@ object AdMobManager {
             // Cancel any stale waiter before registering this one
             pendingInterstitialWaiter?.invoke(null)
             pendingInterstitialWaiter = null
+            refreshInterstitialLoadingOrShowing()
 
             interstitialWaitingResume = false
             preloadInterstitialIfNeeded()
@@ -607,11 +619,13 @@ object AdMobManager {
                 }
             }
             pendingInterstitialWaiter = waiter
+            refreshInterstitialLoadingOrShowing()
 
             timeoutJob = mainScope.launch {
                 delay(timeoutMs.coerceAtLeast(100L))
                 if (pendingInterstitialWaiter === waiter) {
                     pendingInterstitialWaiter = null
+                    refreshInterstitialLoadingOrShowing()
                 }
                 if (!completed) {
                     debugLog("interstitial_wait_timeout", "timeoutMs=$timeoutMs break=$reason")
@@ -641,6 +655,7 @@ object AdMobManager {
             override fun onAdShowedFullScreenContent() {
                 didShow = true
                 isShowingFullScreenAd = true
+                refreshInterstitialLoadingOrShowing()
                 adImpressionsCount.incrementAndGet()
                 val shownAt = System.currentTimeMillis()
                 debugLog("interstitial_shown", "break=$reason")
@@ -649,6 +664,7 @@ object AdMobManager {
 
             override fun onAdDismissedFullScreenContent() {
                 isShowingFullScreenAd = false
+                refreshInterstitialLoadingOrShowing()
                 if (interstitialAd === ad) {
                     interstitialAd = null
                     interstitialLoadedAtMs = 0L
@@ -660,6 +676,7 @@ object AdMobManager {
 
             override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
                 isShowingFullScreenAd = false
+                refreshInterstitialLoadingOrShowing()
                 if (interstitialAd === ad) {
                     interstitialAd = null
                     interstitialLoadedAtMs = 0L
@@ -836,6 +853,7 @@ object AdMobManager {
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 isShowingFullScreenAd = true
+                refreshInterstitialLoadingOrShowing()
                 adImpressionsCount.incrementAndGet()
                 val shownAt = System.currentTimeMillis()
                 debugLog("rewarded_shown")
@@ -844,6 +862,7 @@ object AdMobManager {
 
             override fun onAdDismissedFullScreenContent() {
                 isShowingFullScreenAd = false
+                refreshInterstitialLoadingOrShowing()
                 rewardedAd = null
                 rewardedLoadedAtMs = 0L
                 debugLog("rewarded_dismissed")
@@ -853,6 +872,7 @@ object AdMobManager {
 
             override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
                 isShowingFullScreenAd = false
+                refreshInterstitialLoadingOrShowing()
                 rewardedAd = null
                 rewardedLoadedAtMs = 0L
                 debugLog("rewarded_failed_to_show", "code=${adError.code} msg=${adError.message}")
@@ -1004,6 +1024,7 @@ object AdMobManager {
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
                     isShowingFullScreenAd = true
+                    refreshInterstitialLoadingOrShowing()
                     adImpressionsCount.incrementAndGet()
                     val shownAt = System.currentTimeMillis()
                     debugLog("app_open_shown")
@@ -1014,6 +1035,7 @@ object AdMobManager {
 
                 override fun onAdDismissedFullScreenContent() {
                     isShowingFullScreenAd = false
+                    refreshInterstitialLoadingOrShowing()
                     appOpenAd = null
                     appOpenLoadedAtMs = 0L
                     debugLog("app_open_dismissed")
@@ -1022,6 +1044,7 @@ object AdMobManager {
 
                 override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
                     isShowingFullScreenAd = false
+                    refreshInterstitialLoadingOrShowing()
                     appOpenAd = null
                     appOpenLoadedAtMs = 0L
                     debugLog("app_open_failed_to_show", "code=${adError.code} msg=${adError.message}")
@@ -1044,6 +1067,7 @@ object AdMobManager {
         interstitialRetryJob = null
         val waiter = pendingInterstitialWaiter
         pendingInterstitialWaiter = null
+        refreshInterstitialLoadingOrShowing()
         waiter?.invoke(null)
         interstitialAd = null
         interstitialLoadedAtMs = 0L

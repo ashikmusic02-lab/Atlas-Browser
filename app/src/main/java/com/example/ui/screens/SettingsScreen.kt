@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Search
@@ -93,6 +94,8 @@ fun SettingsScreen(
     onOpenClearDataDialog: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
     onOpenTermsAndConditions: () -> Unit,
+    isDefaultBrowser: Boolean = false,
+    onRequestDefaultBrowser: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -213,6 +216,18 @@ fun SettingsScreen(
                         checked = settings.defaultDesktopMode,
                         onCheckedChange = onToggleDefaultDesktopMode,
                         testTag = "setting_default_desktop"
+                    )
+                    HorizontalDivider(thickness = 0.5.dp)
+                    SettingsValueRow(
+                        icon = Icons.Default.OpenInBrowser,
+                        title = "Default browser",
+                        subtitle = if (isDefaultBrowser) {
+                            "Ujan is your default browser"
+                        } else {
+                            "Not set - tap to set as default"
+                        },
+                        onClick = onRequestDefaultBrowser,
+                        testTag = "setting_default_browser"
                     )
                 }
             }

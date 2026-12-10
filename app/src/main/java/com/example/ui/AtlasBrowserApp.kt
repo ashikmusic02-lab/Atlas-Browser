@@ -101,6 +101,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.MainActivity
 import com.example.ads.AdMobBannerView
 import com.example.browser.BrowserDestination
+import com.example.browser.DefaultBrowserHelper
+import com.example.browser.DefaultBrowserPromptPolicy
 import com.example.browser.IncognitoLockState
 import com.example.browser.WebPermissionPrompt
 import com.example.data.preferences.ThemeMode
@@ -108,6 +110,7 @@ import com.example.ui.components.AddBookmarkDialog
 import com.example.ui.components.AddShortcutDialog
 import com.example.ui.components.BrowserTopBar
 import com.example.ui.components.ClearBrowsingDataDialog
+import com.example.ui.components.DefaultBrowserPromptSheet
 import com.example.ui.components.DownloadConfirmationDialog
 import com.example.ui.components.WebPermissionDialog
 import com.example.ui.components.WebViewViewport
@@ -172,9 +175,15 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val foregroundNotification by viewModel.foregroundNotification.collectAsStateWithLifecycle()
     val showColdStartSplash by viewModel.showColdStartSplash.collectAsStateWithLifecycle()
     val isAppReadyForSplash by viewModel.isAppReadyForSplash.collectAsStateWithLifecycle()
+    val skipSplashMinHoldForExternalLink by viewModel.skipSplashMinHoldForExternalLink.collectAsStateWithLifecycle()
+    val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
+    val defaultBrowserPromptState by viewModel.defaultBrowserPromptState.collectAsStateWithLifecycle()
+    val isRequestingDefaultBrowserFromPrompt by viewModel.isRequestingDefaultBrowserFromPrompt.collectAsStateWithLifecycle()
+    val isInterstitialLoadingOrShowing by com.example.ads.AdMobManager.isInterstitialLoadingOrShowing.collectAsStateWithLifecycle()
     val tabSwitcherShowingIncognito by viewModel.tabSwitcherShowingIncognito.collectAsStateWithLifecycle()
     val isIncognitoLocked by viewModel.isIncognitoLocked.collectAsStateWithLifecycle()
     val showIncognitoLockOverlay by viewModel.showIncognitoLockOverlay.collectAsStateWithLifecycle()
+    val isIncognitoMultiProfileSupported by viewModel.isIncognitoMultiProfileSupported.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context.findActivity() }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -182,6 +191,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var activeLegalDocument by remember { mutableStateOf<LegalDocument?>(null) }
+    var pendingDefaultBrowserFromPrompt by remember { mutableStateOf(false) }
     var omniboxFocusTrigger by remember { mutableIntStateOf(0) }
     var lastBackPressTimeMs by remember { mutableLongStateOf(0L) }
 
@@ -253,6 +263,42 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
         } else {
             viewModel.onIncognitoUnlockFailedOrCancelled()
         }
+    }
+
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val fromPrompt = pendingDefaultBrowserFromPrompt
+        pendingDefaultBrowserFromPrompt = false
+        viewModel.onDefaultBrowserRequestResult(
+            fromPromptSheet = fromPrompt,
+            resultCode = result.resultCode
+        )
+    }
+
+    val launchDefaultBrowserRequest: (Boolean) -> Unit = { fromPromptSheet ->
+        pendingDefaultBrowserFromPrompt = fromPromptSheet
+        if (fromPromptSheet) {
+            viewModel.beginDefaultBrowserPromptRequest()
+        }
+        DefaultBrowserHelper.launchDefaultBrowserRequest(
+            context = context,
+            launcher = defaultBrowserLauncher,
+            onBeforeSystemLaunch = {
+                com.example.ads.AdMobManager.suppressNextAppOpen("default_browser")
+                viewModel.suppressIncognitoLock("default_browser")
+            },
+            onFallbackMessage = { msg ->
+                pendingDefaultBrowserFromPrompt = false
+                if (fromPromptSheet) {
+                    viewModel.onDefaultBrowserRequestResult(
+                        fromPromptSheet = true,
+                        resultCode = Activity.RESULT_CANCELED
+                    )
+                }
+                viewModel.showMessage(msg)
+            }
+        )
     }
 
     val triggerIncognitoUnlockPrompt: () -> Unit = {
@@ -620,7 +666,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                         discoverPreview = discoverPreviewItems,
                                         announcementBanner = activeAnnouncementBanner,
                                         maintenanceMode = remoteAppConfig.maintenanceMode,
-                                        isIncognitoMultiProfileSupported = viewModel.isIncognitoMultiProfileSupported,
+                                        isIncognitoMultiProfileSupported = isIncognitoMultiProfileSupported,
                                         onDismissAnnouncement = viewModel::dismissAnnouncementBanner,
                                         onSuppressIncognitoLock = { viewModel.suppressIncognitoLock("voice_search") },
                                         onFocusOmnibox = { omniboxFocusTrigger += 1 },
@@ -648,7 +694,7 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                             viewModel.setHistorySheetVisible(true)
                                         }
                                     )
-                                } else if (!(activeTab.isIncognito && showIncognitoLockOverlay)) {
+                                } else if (!showColdStartSplash && !(activeTab.isIncognito && showIncognitoLockOverlay)) {
                                     WebViewViewport(
                                         tab = activeTab,
                                         settings = settings,
@@ -766,6 +812,10 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     },
                                     onOpenTermsAndConditions = {
                                         activeLegalDocument = LegalDocument.TERMS_AND_CONDITIONS
+                                    },
+                                    isDefaultBrowser = isDefaultBrowser,
+                                    onRequestDefaultBrowser = {
+                                        launchDefaultBrowserRequest(false)
                                     }
                                 )
                             }
@@ -1013,11 +1063,50 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                 )
             }
 
+            val isHomeStartVisible = destination == BrowserDestination.HOME &&
+                activeTab.isStartPage &&
+                !activeTab.isIncognito &&
+                !showTabSwitcher &&
+                !showHistorySheet &&
+                !showIncognitoLockOverlay &&
+                fullscreenWebView == null &&
+                activeLegalDocument == null &&
+                selectedDiscoverDetail == null &&
+                pendingDownload == null &&
+                pendingPermission == null &&
+                smartLinkNotice == null &&
+                !showAddShortcutDialog &&
+                !showAddBookmarkDialog &&
+                !showClearDataDialog
+
+            val showDefaultBrowserSheet = !isRequestingDefaultBrowserFromPrompt &&
+                DefaultBrowserPromptPolicy.shouldShow(
+                    stateLoaded = defaultBrowserPromptState.loaded,
+                    splashFinished = !showColdStartSplash,
+                    isDefaultBrowser = isDefaultBrowser,
+                    isHomeStartVisible = isHomeStartVisible,
+                    isInterstitialLoadingOrShowing = isInterstitialLoadingOrShowing,
+                    appLaunchCount = defaultBrowserPromptState.appLaunchCount,
+                    hasOpenedWebPage = defaultBrowserPromptState.hasOpenedWebPage,
+                    promptCompleted = defaultBrowserPromptState.completed,
+                    dismissCount = defaultBrowserPromptState.dismissCount,
+                    lastPromptAtMs = defaultBrowserPromptState.lastPromptAtMs,
+                    nowMs = System.currentTimeMillis()
+                )
+
+            if (showDefaultBrowserSheet) {
+                DefaultBrowserPromptSheet(
+                    onSetAsDefault = { launchDefaultBrowserRequest(true) },
+                    onDismiss = viewModel::onDefaultBrowserPromptDismissed
+                )
+            }
+
             if (showColdStartSplash) {
                 BackHandler(enabled = true) {}
                 UjanSplashScreen(
                     isAppReady = isAppReadyForSplash,
                     onFinished = viewModel::dismissColdStartSplash,
+                    skipMinimumWait = skipSplashMinHoldForExternalLink,
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(200f)

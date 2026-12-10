@@ -70,6 +70,15 @@ data class PersistedAdState(
     val firstSessionDone: Boolean = false
 )
 
+data class DefaultBrowserPromptState(
+    val loaded: Boolean = false,
+    val appLaunchCount: Int = 0,
+    val hasOpenedWebPage: Boolean = false,
+    val dismissCount: Int = 0,
+    val lastPromptAtMs: Long = 0L,
+    val completed: Boolean = false
+)
+
 class BrowserPreferences(private val context: Context) : SmartLinkStateStore, NotificationPreferencesStore {
     private object Keys {
         val SEARCH_ENGINE = stringPreferencesKey("search_engine")
@@ -103,6 +112,11 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
         val AD_LAST_APP_OPEN_AT_MS = longPreferencesKey("ad_last_app_open_at_ms")
         val AD_FIRST_LAUNCH_BASELINE_AT_MS = longPreferencesKey("ad_first_launch_baseline_at_ms")
         val AD_FIRST_SESSION_DONE = booleanPreferencesKey("ad_first_session_done")
+        val DEFAULT_BROWSER_LAUNCH_COUNT = intPreferencesKey("default_browser_launch_count")
+        val DEFAULT_BROWSER_OPENED_PAGE = booleanPreferencesKey("default_browser_opened_page")
+        val DEFAULT_BROWSER_DISMISS_COUNT = intPreferencesKey("default_browser_dismiss_count")
+        val DEFAULT_BROWSER_LAST_PROMPT_AT_MS = longPreferencesKey("default_browser_last_prompt_at_ms")
+        val DEFAULT_BROWSER_PROMPT_COMPLETED = booleanPreferencesKey("default_browser_prompt_completed")
     }
 
     val settingsFlow: Flow<BrowserSettings> = context.browserDataStore.data.map { prefs ->
@@ -432,5 +446,49 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
             )
         }
         return updatedState
+    }
+
+    val defaultBrowserPromptStateFlow: Flow<DefaultBrowserPromptState> =
+        context.browserDataStore.data.map { prefs ->
+            DefaultBrowserPromptState(
+                loaded = true,
+                appLaunchCount = prefs[Keys.DEFAULT_BROWSER_LAUNCH_COUNT] ?: 0,
+                hasOpenedWebPage = prefs[Keys.DEFAULT_BROWSER_OPENED_PAGE] ?: false,
+                dismissCount = prefs[Keys.DEFAULT_BROWSER_DISMISS_COUNT] ?: 0,
+                lastPromptAtMs = prefs[Keys.DEFAULT_BROWSER_LAST_PROMPT_AT_MS] ?: 0L,
+                completed = prefs[Keys.DEFAULT_BROWSER_PROMPT_COMPLETED] ?: false
+            )
+        }
+
+    suspend fun incrementAppLaunchCount(): Int {
+        var next = 1
+        context.browserDataStore.edit { prefs ->
+            val current = prefs[Keys.DEFAULT_BROWSER_LAUNCH_COUNT] ?: 0
+            next = current + 1
+            prefs[Keys.DEFAULT_BROWSER_LAUNCH_COUNT] = next
+        }
+        return next
+    }
+
+    suspend fun markWebPageOpened() {
+        val alreadyMarked = context.browserDataStore.data.first()[Keys.DEFAULT_BROWSER_OPENED_PAGE] ?: false
+        if (alreadyMarked) return
+        context.browserDataStore.edit { prefs ->
+            prefs[Keys.DEFAULT_BROWSER_OPENED_PAGE] = true
+        }
+    }
+
+    suspend fun recordDefaultBrowserPromptDismissed(nowMs: Long = System.currentTimeMillis()) {
+        context.browserDataStore.edit { prefs ->
+            val current = prefs[Keys.DEFAULT_BROWSER_DISMISS_COUNT] ?: 0
+            prefs[Keys.DEFAULT_BROWSER_DISMISS_COUNT] = current + 1
+            prefs[Keys.DEFAULT_BROWSER_LAST_PROMPT_AT_MS] = nowMs
+        }
+    }
+
+    suspend fun markDefaultBrowserPromptCompleted() {
+        context.browserDataStore.edit { prefs ->
+            prefs[Keys.DEFAULT_BROWSER_PROMPT_COMPLETED] = true
+        }
     }
 }

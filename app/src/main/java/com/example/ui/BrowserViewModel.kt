@@ -25,12 +25,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
+import com.example.SplashTiming
 import com.example.ads.AdMobManager
 import com.example.ads.AdPolicyEngine
 import com.example.ads.AppOpenBridge
 import com.example.ads.AppOpenTimingState
 import com.example.browser.BrowserDestination
 import com.example.browser.BrowserTab
+import com.example.browser.DefaultBrowserHelper
 import com.example.browser.DisplayShortcut
 import com.example.browser.DownloadPrompt
 import com.example.browser.FileChooserRequest
@@ -53,7 +55,9 @@ import com.example.data.local.HistoryEntity
 import com.example.data.local.ShortcutEntity
 import com.example.data.preferences.BrowserPreferences
 import com.example.data.preferences.BrowserSettings
+import com.example.data.preferences.DefaultBrowserPromptState
 import com.example.data.preferences.PersistedAdState
+import com.example.data.preferences.SavedTabsSnapshot
 import com.example.data.preferences.SearchEngine
 import com.example.data.preferences.ThemeMode
 import com.example.data.remote.AdminSyncPolicy
@@ -96,8 +100,10 @@ import com.example.smartlink.SmartLinkAction
 import com.example.smartlink.SmartLinkCoordinator
 import com.example.smartlink.SmartLinkNotice
 import com.example.smartlink.SmartLinkResolver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,10 +115,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(FlowPreview::class)
 class BrowserViewModel(
@@ -132,7 +140,8 @@ class BrowserViewModel(
 
     val webViewPool = WebViewPool(application.applicationContext)
 
-    val isIncognitoMultiProfileSupported: Boolean = webViewPool.isMultiProfileSupported()
+    private val _isIncognitoMultiProfileSupported = MutableStateFlow(true)
+    val isIncognitoMultiProfileSupported: StateFlow<Boolean> = _isIncognitoMultiProfileSupported.asStateFlow()
 
     private val incognitoLockState = IncognitoLockState()
 
@@ -193,17 +202,106 @@ class BrowserViewModel(
     private val _showColdStartSplash = MutableStateFlow(true)
     val showColdStartSplash: StateFlow<Boolean> = _showColdStartSplash.asStateFlow()
 
+    private val _skipSplashMinHoldForExternalLink = MutableStateFlow(false)
+    val skipSplashMinHoldForExternalLink: StateFlow<Boolean> = _skipSplashMinHoldForExternalLink.asStateFlow()
+
+    private val _isDefaultBrowser = MutableStateFlow(false)
+    val isDefaultBrowser: StateFlow<Boolean> = _isDefaultBrowser.asStateFlow()
+
+    private val _optimisticDefaultBrowserPromptState = MutableStateFlow<DefaultBrowserPromptState?>(null)
+    val defaultBrowserPromptState: StateFlow<DefaultBrowserPromptState> = combine(
+        repository.defaultBrowserPromptState,
+        _optimisticDefaultBrowserPromptState
+    ) { persisted, optimistic ->
+        if (!persisted.loaded || optimistic == null) {
+            persisted
+        } else {
+            persisted.copy(
+                dismissCount = maxOf(persisted.dismissCount, optimistic.dismissCount),
+                lastPromptAtMs = maxOf(persisted.lastPromptAtMs, optimistic.lastPromptAtMs),
+                completed = persisted.completed || optimistic.completed
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, DefaultBrowserPromptState())
+
+    private val _isRequestingDefaultBrowserFromPrompt = MutableStateFlow(false)
+    val isRequestingDefaultBrowserFromPrompt: StateFlow<Boolean> =
+        _isRequestingDefaultBrowserFromPrompt.asStateFlow()
+
     fun dismissColdStartSplash() {
+        if (!_showColdStartSplash.value) return
+        SplashTiming.log("splash dismissed")
+        // Defer Chromium WebView feature detection and leftover incognito profile cleanup
+        // until the cold-start splash finishes and right before WebViewViewport can mount.
+        _isIncognitoMultiProfileSupported.value = webViewPool.isMultiProfileSupported()
+        webViewPool.cleanupLeftoverIncognitoProfile()
         _showColdStartSplash.value = false
+    }
+
+    fun markLaunchedWithExternalHttpIntent() {
+        _skipSplashMinHoldForExternalLink.value = true
+    }
+
+    fun refreshDefaultBrowserStatus(): Boolean {
+        val current = DefaultBrowserHelper.isDefaultBrowser(getApplication<Application>().applicationContext)
+        _isDefaultBrowser.value = current
+        return current
+    }
+
+    fun refreshDefaultBrowserStatusAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = DefaultBrowserHelper.isDefaultBrowser(getApplication<Application>().applicationContext)
+            withContext(Dispatchers.Main) {
+                _isDefaultBrowser.value = current
+            }
+        }
+    }
+
+    fun beginDefaultBrowserPromptRequest() {
+        _isRequestingDefaultBrowserFromPrompt.value = true
+    }
+
+    fun onDefaultBrowserPromptDismissed() {
+        val nowMs = System.currentTimeMillis()
+        val base = _optimisticDefaultBrowserPromptState.value ?: defaultBrowserPromptState.value
+        _optimisticDefaultBrowserPromptState.value = base.copy(
+            dismissCount = base.dismissCount + 1,
+            lastPromptAtMs = nowMs
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.recordDefaultBrowserPromptDismissed(nowMs)
+        }
+    }
+
+    fun onDefaultBrowserRequestResult(fromPromptSheet: Boolean, resultCode: Int) {
+        val isDefaultNow = refreshDefaultBrowserStatus()
+        if (resultCode == Activity.RESULT_OK || isDefaultNow) {
+            val base = _optimisticDefaultBrowserPromptState.value ?: defaultBrowserPromptState.value
+            _optimisticDefaultBrowserPromptState.value = base.copy(completed = true)
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.markDefaultBrowserPromptCompleted()
+            }
+            emitSnackbar("Ujan is now your default browser")
+        } else if (fromPromptSheet) {
+            onDefaultBrowserPromptDismissed()
+        }
+        if (fromPromptSheet) {
+            _isRequestingDefaultBrowserFromPrompt.value = false
+        }
+    }
+
+    private fun recordWebPageOpenedIfValid(url: String) {
+        if (!UrlClassifier.isValidExternalHttpUrl(url)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.markWebPageOpened()
+        }
     }
 
     val notificationPreferences: StateFlow<NotificationPreferences> =
         notificationRepository.notificationPreferences
             .stateIn(viewModelScope, SharingStarted.Eagerly, NotificationPreferences())
 
-    private val _notificationPermissionState = MutableStateFlow(
-        NotificationChannelManager.readPermissionState(application.applicationContext)
-    )
+    private val _notificationPermissionState = MutableStateFlow(NotificationPermissionState())
     val notificationPermissionState: StateFlow<NotificationPermissionState> =
         _notificationPermissionState.asStateFlow()
 
@@ -370,13 +468,7 @@ class BrowserViewModel(
         AdminSyncPolicy.resolveDisplayShortcuts(localList, remoteList, config)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _authUiState = MutableStateFlow<AuthUiState>(
-        if (!authRepository.availability.isConfigured) {
-            AuthUiState.FirebaseNotConfigured(authRepository.availability.statusMessage)
-        } else {
-            AuthUiState.SignedOut
-        }
-    )
+    private val _authUiState = MutableStateFlow<AuthUiState>(AuthUiState.SignedOut)
     val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
 
     private val _cachedProfile = MutableStateFlow<UserProfileRemote?>(null)
@@ -463,7 +555,6 @@ class BrowserViewModel(
     }
 
     init {
-        webViewPool.cleanupLeftoverIncognitoProfile()
         ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
 
         AdMobManager.setAppOpenBridge(object : AppOpenBridge {
@@ -485,40 +576,95 @@ class BrowserViewModel(
         })
 
         viewModelScope.launch(Dispatchers.IO) {
+            val appContext = getApplication<Application>().applicationContext
+            var skipDeferredSmartLink = false
             try {
-                persistedAdState = repository.loadOrInitAdState()
+                // Phase 1: Local-only startup work on Dispatchers.IO (DB, DataStore, files, local IPC)
+                repository.incrementAppLaunchCount()
+                val loadedAdState = repository.loadOrInitAdState()
                 repository.seedDefaultShortcutsIfEmpty()
-                _continueWhereYouLeft.value = continueWhereYouLeftStore.loadEntries()
-                loadRemoteAppConfigInternal()
-                loadDiscoverFeedInternal(forceRefresh = false)
-                loadRemoteShortcutsInternal()
-                restoreSavedNormalTabs()
-                _isAppReadyForSplash.value = true
-                refreshDownloadStatusesInternal()
+                val loadedContinue = continueWhereYouLeftStore.loadEntries()
+                repository.settings.first()
+                val savedSnapshot = repository.loadSavedTabsSnapshot()
+                runCatching { refreshDownloadStatusesInternal() }
+                val defaultBrowserStatus = DefaultBrowserHelper.isDefaultBrowser(appContext)
+                val notifPermState = NotificationChannelManager.readPermissionState(appContext)
+
+                withContext(Dispatchers.Main) {
+                    persistedAdState = loadedAdState
+                    _continueWhereYouLeft.value = loadedContinue
+                    _isDefaultBrowser.value = defaultBrowserStatus
+                    _notificationPermissionState.value = notifPermState
+                    skipDeferredSmartLink = applySavedTabsSnapshotOnMain(savedSnapshot)
+                    markAppReadyForSplash()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("UjanSplash", "Local startup failed cleanly: ${e.message}")
             } finally {
-                _isAppReadyForSplash.value = true
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    markAppReadyForSplash()
+                }
             }
-        }
 
-        if (firebaseProvider.availability.isConfigured) {
-            startRemoteSyncObservers()
-        } else {
-            AdMobManager.syncRemoteConfig(
-                context = getApplication<Application>().applicationContext,
-                isRemoteVerified = false,
-                config = RemoteAppConfig()
-            )
-        }
-
-        viewModelScope.launch {
-            if (authRepository.availability.isConfigured && authRepository.availability.hasGoogleWebClientId) {
-                authRepository.attemptSilentSignIn(application.applicationContext)
+            // Phase 2: Network, Firebase, and heavy deferred work AFTER isAppReadyForSplash = true
+            val isFirebaseConfigured = firebaseProvider.availability.isConfigured
+            withContext(Dispatchers.Main) {
+                if (!isFirebaseConfigured) {
+                    _authUiState.value = AuthUiState.FirebaseNotConfigured(
+                        firebaseProvider.availability.statusMessage
+                    )
+                    AdMobManager.syncRemoteConfig(
+                        context = appContext,
+                        isRemoteVerified = false,
+                        config = RemoteAppConfig()
+                    )
+                }
             }
-        }
 
-        viewModelScope.launch {
-            authRepository.currentUser.collect { user ->
-                syncAuthUserState(user)
+            launch {
+                withTimeoutOrNull(10_000L) {
+                    loadRemoteAppConfigInternal()
+                }
+            }
+            launch {
+                withTimeoutOrNull(10_000L) {
+                    loadDiscoverFeedInternal(forceRefresh = false)
+                }
+            }
+            launch {
+                withTimeoutOrNull(10_000L) {
+                    loadRemoteShortcutsInternal()
+                }
+            }
+            launch {
+                withTimeoutOrNull(10_000L) {
+                    checkDeferredSmartLinkIfFirstLaunch(
+                        skipNavigationDueToDirectIntent = skipDeferredSmartLink
+                    )
+                }
+            }
+            launch {
+                if (isFirebaseConfigured) {
+                    startRemoteSyncObservers()
+                    authRepository.initializeObserver()
+                    launch {
+                        authRepository.currentUser.collect { user ->
+                            syncAuthUserState(user)
+                        }
+                    }
+                    if (authRepository.availability.hasGoogleWebClientId) {
+                        withTimeoutOrNull(10_000L) {
+                            authRepository.attemptSilentSignIn(appContext)
+                        }
+                    }
+                }
+                // Defer FCM topic/token network sync until after cold-start splash exits
+                _showColdStartSplash.first { !it }
+                val state = _notificationPermissionState.value
+                notificationRepository.syncTopicSubscriptions(state.canReceiveSystemNotifications)
+                notificationRepository.refreshTokenIfPermitted(state.canReceiveSystemNotifications)
             }
         }
 
@@ -538,12 +684,16 @@ class BrowserViewModel(
                 _foregroundNotification.value = payload
             }
         }
-
-        refreshNotificationPermissionState()
     }
 
-    private suspend fun restoreSavedNormalTabs() {
-        val snapshot = repository.loadSavedTabsSnapshot()
+    private fun markAppReadyForSplash() {
+        if (!_isAppReadyForSplash.value) {
+            SplashTiming.log("ready flag set")
+            _isAppReadyForSplash.value = true
+        }
+    }
+
+    private fun applySavedTabsSnapshotOnMain(snapshot: SavedTabsSnapshot): Boolean {
         val savedTabs = snapshot.tabs
         if (savedTabs.isNotEmpty() && _tabs.value == listOf(initialTab)) {
             _tabs.value = savedTabs
@@ -563,14 +713,25 @@ class BrowserViewModel(
         }
         sessionRestored = true
         queuedUrls.forEach { externalUrl ->
-            openIncomingUrl(externalUrl)
+            if (smartLinkCoordinator.parseSmartLink(externalUrl) == null) {
+                _attemptingOpenIncognito.value = false
+                pendingIncognitoLaunchAfterUnlock = null
+                _selectedDiscoverDetailItem.value = null
+                createNewTab(
+                    incognito = false,
+                    initialUrl = externalUrl,
+                    titleHint = null,
+                    isUserInitiated = true,
+                    bypassSmartLinkDeferral = true
+                )
+            } else {
+                openIncomingUrl(externalUrl)
+            }
         }
         queuedNotifs.forEach { notifData ->
             handleNotificationTap(notifData)
         }
-        checkDeferredSmartLinkIfFirstLaunch(
-            skipNavigationDueToDirectIntent = queuedUrls.isNotEmpty() || queuedNotifs.isNotEmpty()
-        )
+        return queuedUrls.isNotEmpty() || queuedNotifs.isNotEmpty()
     }
 
     fun selectDestination(dest: BrowserDestination) {
@@ -1052,7 +1213,7 @@ class BrowserViewModel(
     }
 
     fun openIncomingUrl(url: String) {
-        if (url.isBlank()) return
+        if (!UrlClassifier.isValidExternalHttpUrl(url)) return
         if (!sessionRestored) {
             synchronized(pendingExternalLaunchUrls) {
                 pendingExternalLaunchUrls.add(url)
@@ -1063,7 +1224,7 @@ class BrowserViewModel(
             _isResolvingSmartLink.value = smartLinkCoordinator.parseSmartLink(url) != null
             try {
                 val action = smartLinkCoordinator.handleIncomingUrl(url)
-                applySmartLinkAction(action)
+                applySmartLinkAction(action, forceNewNormalTab = true)
             } finally {
                 _isResolvingSmartLink.value = false
             }
@@ -1190,9 +1351,13 @@ class BrowserViewModel(
     }
 
     fun refreshNotificationPermissionState() {
-        val state = NotificationChannelManager.readPermissionState(getApplication<Application>().applicationContext)
-        _notificationPermissionState.value = state
         viewModelScope.launch(Dispatchers.IO) {
+            val state = NotificationChannelManager.readPermissionState(
+                getApplication<Application>().applicationContext
+            )
+            withContext(Dispatchers.Main) {
+                _notificationPermissionState.value = state
+            }
             notificationRepository.syncTopicSubscriptions(state.canReceiveSystemNotifications)
             notificationRepository.refreshTokenIfPermitted(state.canReceiveSystemNotifications)
         }
@@ -1235,16 +1400,28 @@ class BrowserViewModel(
         applySmartLinkAction(action)
     }
 
-    private suspend fun applySmartLinkAction(action: SmartLinkAction) {
+    private suspend fun applySmartLinkAction(
+        action: SmartLinkAction,
+        forceNewNormalTab: Boolean = false
+    ) {
         when (action) {
             is SmartLinkAction.IgnoredDuplicate -> Unit
             is SmartLinkAction.OpenStandardUrl -> {
-                openUrlPreservingTabsOnMain(
-                    url = action.url,
-                    titleHint = null,
-                    isUserInitiated = true,
-                    bypassSmartLinkDeferral = true
-                )
+                if (forceNewNormalTab) {
+                    openInNewNormalTabOnMain(
+                        url = action.url,
+                        titleHint = null,
+                        isUserInitiated = true,
+                        bypassSmartLinkDeferral = true
+                    )
+                } else {
+                    openUrlPreservingTabsOnMain(
+                        url = action.url,
+                        titleHint = null,
+                        isUserInitiated = true,
+                        bypassSmartLinkDeferral = true
+                    )
+                }
             }
             is SmartLinkAction.Navigate -> {
                 analyticsTracker.logSmartLinkOpened(
@@ -1253,28 +1430,35 @@ class BrowserViewModel(
                     isDeferred = action.isDeferred,
                     isIncognito = activeTab.value.isIncognito
                 )
+                val openTarget: suspend (Boolean) -> Unit = { userInitiated ->
+                    if (forceNewNormalTab) {
+                        openInNewNormalTabOnMain(
+                            url = action.destinationUrl,
+                            titleHint = action.titleHint,
+                            isUserInitiated = userInitiated,
+                            bypassSmartLinkDeferral = true
+                        )
+                    } else {
+                        openUrlPreservingTabsOnMain(
+                            url = action.destinationUrl,
+                            titleHint = action.titleHint,
+                            isUserInitiated = userInitiated,
+                            bypassSmartLinkDeferral = true
+                        )
+                    }
+                }
                 val decision = AdPolicyEngine.resolveSmartLinkAdDecision(
                     showAd = action.showAd,
                     firstSessionDone = persistedAdState.firstSessionDone
                 )
                 when (decision) {
                     AdPolicyEngine.SmartLinkAdDecision.NONE_COUNT_PAGE -> {
-                        openUrlPreservingTabsOnMain(
-                            url = action.destinationUrl,
-                            titleHint = action.titleHint,
-                            isUserInitiated = true,
-                            bypassSmartLinkDeferral = true
-                        )
+                        openTarget(true)
                         markFirstSessionDoneIfNeeded()
                     }
                     AdPolicyEngine.SmartLinkAdDecision.DEFER_TO_NEXT_NAVIGATION -> {
                         pendingPostFirstLaunchSmartLinkAd = true
-                        openUrlPreservingTabsOnMain(
-                            url = action.destinationUrl,
-                            titleHint = action.titleHint,
-                            isUserInitiated = true,
-                            bypassSmartLinkDeferral = true
-                        )
+                        openTarget(true)
                         markFirstSessionDoneIfNeeded()
                     }
                     AdPolicyEngine.SmartLinkAdDecision.SHOW_NOW -> {
@@ -1296,23 +1480,13 @@ class BrowserViewModel(
                                         pendingPostFirstLaunchSmartLinkAd = false
                                     }
                                     viewModelScope.launch {
-                                        openUrlPreservingTabsOnMain(
-                                            url = action.destinationUrl,
-                                            titleHint = action.titleHint,
-                                            isUserInitiated = !adWasShown,
-                                            bypassSmartLinkDeferral = true
-                                        )
+                                        openTarget(!adWasShown)
                                         markFirstSessionDoneIfNeeded()
                                     }
                                 }
                             )
                         } else {
-                            openUrlPreservingTabsOnMain(
-                                url = action.destinationUrl,
-                                titleHint = action.titleHint,
-                                isUserInitiated = true,
-                                bypassSmartLinkDeferral = true
-                            )
+                            openTarget(true)
                             markFirstSessionDoneIfNeeded()
                         }
                     }
@@ -1327,6 +1501,26 @@ class BrowserViewModel(
         }
     }
 
+    private suspend fun openInNewNormalTabOnMain(
+        url: String,
+        titleHint: String?,
+        isUserInitiated: Boolean = true,
+        bypassSmartLinkDeferral: Boolean = false
+    ) {
+        withContext(Dispatchers.Main) {
+            _attemptingOpenIncognito.value = false
+            pendingIncognitoLaunchAfterUnlock = null
+            _selectedDiscoverDetailItem.value = null
+            createNewTab(
+                incognito = false,
+                initialUrl = url,
+                titleHint = titleHint,
+                isUserInitiated = isUserInitiated,
+                bypassSmartLinkDeferral = bypassSmartLinkDeferral
+            )
+        }
+    }
+
     private suspend fun openUrlPreservingTabsOnMain(
         url: String,
         titleHint: String?,
@@ -1335,7 +1529,7 @@ class BrowserViewModel(
     ) {
         withContext(Dispatchers.Main) {
             val tab = activeTab.value
-            if (tab.isStartPage) {
+            if (tab.isStartPage && !tab.isIncognito) {
                 loadUrlInActiveTab(
                     url = url,
                     titleHint = titleHint,
@@ -1343,6 +1537,8 @@ class BrowserViewModel(
                     bypassSmartLinkDeferral = bypassSmartLinkDeferral
                 )
             } else {
+                _attemptingOpenIncognito.value = false
+                pendingIncognitoLaunchAfterUnlock = null
                 createNewTab(
                     incognito = false,
                     initialUrl = url,
@@ -1415,6 +1611,7 @@ class BrowserViewModel(
                 failingUrl = null
             )
         }
+        recordWebPageOpenedIfValid(normalizedUrl)
         webViewPool.loadUrl(tab.id, normalizedUrl, settings.value)
     }
 
@@ -1505,6 +1702,9 @@ class BrowserViewModel(
         _showTabSwitcher.value = false
         _showHistorySheet.value = false
         _findInPage.value = FindInPageState()
+        if (!normalizedInitialUrl.isNullOrBlank()) {
+            recordWebPageOpenedIfValid(normalizedInitialUrl)
+        }
 
         if (!incognito && normalizedInitialUrl.isNullOrBlank() && activity != null) {
             tryShowInterstitialAtNaturalBreak(activity, "empty_new_tab")
@@ -2089,6 +2289,7 @@ class BrowserViewModel(
     // --- WebViewCallbacks ---
 
     override fun onPageStarted(tabId: String, url: String) {
+        recordWebPageOpenedIfValid(url)
         updateTab(tabId) {
             if (it.isStartPage) it
             else it.copy(

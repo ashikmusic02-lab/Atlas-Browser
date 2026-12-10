@@ -30,6 +30,7 @@ interface AuthRepository {
     val currentUser: StateFlow<BrowserUser?>
     val availability: FirebaseAvailability
 
+    fun initializeObserver() {}
     suspend fun attemptSilentSignIn(context: Context): Result<BrowserUser?>
     suspend fun signInWithGoogle(activityContext: Context): Result<BrowserUser>
     suspend fun signOut(context: Context): Result<Unit>

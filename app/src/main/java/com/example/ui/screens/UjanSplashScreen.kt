@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.animation.ValueAnimator
 import android.os.Build
-import android.os.SystemClock
 import android.provider.Settings
 import android.view.animation.OvershootInterpolator
 import androidx.compose.animation.core.Animatable
@@ -10,16 +9,12 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,9 +33,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,11 +67,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.SplashTiming
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.cos
 import kotlin.math.sin
@@ -86,10 +84,16 @@ private val SplashOrbitCyan = Color(0xFF78DCFF)
 private val SplashSubtitleBlue = Color(0xFF9FD0FF)
 private val SplashTaglineIce = Color(0xFFC8E1FF)
 
+private const val MASTER_DURATION_MS = 2000
+private const val SYSTEM_SPLASH_TIMEOUT_MS = 2500L
+private const val EXTRA_READY_WAIT_MAX_NS = 1_500_000_000L
+private const val FADE_OUT_DURATION_MS = 250f
+
 @Composable
 fun UjanSplashScreen(
     isAppReady: Boolean,
     onFinished: () -> Unit,
+    skipMinimumWait: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -123,199 +127,195 @@ fun UjanSplashScreen(
         else 1043f / 798f
     }
 
+    val master = remember { Animatable(0f) }
     val splashAlpha = remember { Animatable(1f) }
-    val logoEntryScale = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 1f else 0.6f)
-    }
-    val logoEntryAlpha = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 1f else 0f)
-    }
-    val logoRotationY = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 0f else 55f)
-    }
-    val logoBreathScale = remember { Animatable(1f) }
-    val logoFloatOffsetDp = remember { Animatable(0f) }
-    val logoShimmerProgress = remember { Animatable(-1f) }
-    val brandAlpha = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 1f else 0f)
-    }
-    val brandSlideUpDp = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 0f else 18f)
-    }
-    val taglineAlpha = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 0.8f else 0f)
-    }
-    val loadingBarAlpha = remember(animationsDisabled) {
-        Animatable(if (animationsDisabled) 1f else 0f)
-    }
+    var postMasterExtraMs by remember { mutableFloatStateOf(0f) }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "ujan_splash_infinite")
-    val pulsingGlowAlpha by if (animationsDisabled) {
-        remember { androidx.compose.runtime.mutableFloatStateOf(0.35f) }
-    } else {
-        infiniteTransition.animateFloat(
-            initialValue = 0.25f,
-            targetValue = 0.45f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "radial_glow_alpha"
-        )
+    val overshootEasing = remember {
+        Easing { fraction ->
+            OvershootInterpolator(1.25f).getInterpolation(fraction)
+        }
     }
-
-    val orbitDegrees by if (animationsDisabled) {
-        remember { androidx.compose.runtime.mutableFloatStateOf(35f) }
-    } else {
-        infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "orbit_rotation"
-        )
-    }
-
-    val loadingShimmerFraction by if (animationsDisabled) {
-        remember { androidx.compose.runtime.mutableFloatStateOf(0.5f) }
-    } else {
-        infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1150, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "loading_bar_shimmer"
-        )
-    }
+    val easeOutEasing = remember { CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f) }
 
     val latestIsAppReady by rememberUpdatedState(isAppReady)
     val latestOnFinished by rememberUpdatedState(onFinished)
+    val latestSkipMinimumWait by rememberUpdatedState(skipMinimumWait)
 
     LaunchedEffect(animationsDisabled) {
         if (animationsDisabled) {
-            delay(800L)
+            master.snapTo(1f)
+            if (!latestIsAppReady) {
+                val remainingToSystemRelease =
+                    (SYSTEM_SPLASH_TIMEOUT_MS - SplashTiming.elapsedSinceProcessStartMs()).coerceAtLeast(0L)
+                if (remainingToSystemRelease > 0L) {
+                    withTimeoutOrNull(remainingToSystemRelease) {
+                        snapshotFlow { latestIsAppReady }.first { it }
+                    }
+                }
+            }
+            withFrameNanos { }
+            SplashTiming.log("first frame drawn")
+            if (latestSkipMinimumWait) {
+                if (!latestIsAppReady) {
+                    withTimeoutOrNull(2000L) {
+                        snapshotFlow { latestIsAppReady }.first { it }
+                    }
+                }
+            } else {
+                delay(800L)
+            }
+            SplashTiming.log("fade-out started")
             latestOnFinished()
             return@LaunchedEffect
         }
 
-        val startTimeMs = SystemClock.elapsedRealtime()
-        val overshootEasing = Easing { fraction ->
-            OvershootInterpolator(1.25f).getInterpolation(fraction)
+        // Wait until the system splash is ready to hand off (local ready or 2500ms since start)
+        // so the deterministic master animation never advances invisibly under the system splash.
+        if (!latestIsAppReady) {
+            val remainingToSystemRelease =
+                (SYSTEM_SPLASH_TIMEOUT_MS - SplashTiming.elapsedSinceProcessStartMs()).coerceAtLeast(0L)
+            if (remainingToSystemRelease > 0L) {
+                withTimeoutOrNull(remainingToSystemRelease) {
+                    snapshotFlow { latestIsAppReady }.first { it }
+                }
+            }
         }
-        val easeOutEasing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
 
-        // 0ms: Logo 700ms spring/overshoot scale + alpha + 3D Y-axis flip-in
-        launch {
-            logoEntryScale.animateTo(
+        // Start master clock on the FIRST FRAME actually drawn (not at composition time)
+        withFrameNanos { }
+        SplashTiming.log("first frame drawn")
+
+        if (latestSkipMinimumWait) {
+            master.snapTo(1f)
+            if (!latestIsAppReady) {
+                var waitedNs = 0L
+                var lastNs = 0L
+                while (!latestIsAppReady && waitedNs < EXTRA_READY_WAIT_MAX_NS) {
+                    withFrameNanos { frameNs ->
+                        if (lastNs != 0L) {
+                            waitedNs += (frameNs - lastNs).coerceAtLeast(0L)
+                            postMasterExtraMs = waitedNs / 1_000_000f
+                        }
+                        lastNs = frameNs
+                    }
+                }
+            }
+        } else {
+            master.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 700, easing = overshootEasing)
+                animationSpec = tween(durationMillis = MASTER_DURATION_MS, easing = LinearEasing)
             )
-        }
-        launch {
-            logoEntryAlpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
-            )
-        }
-        launch {
-            logoRotationY.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing)
-            )
-        }
+            SplashTiming.log("master clock finished")
 
-        // Bottom bar fades in gently shortly after start
-        launch {
-            delay(250L)
-            loadingBarAlpha.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 300, easing = easeOutEasing)
-            )
-        }
-
-        // 450ms: "Ujan" + "B R O W S E R" fade in and slide up 18dp over 400ms ease-out
-        launch {
-            delay(450L)
-            launch {
-                brandAlpha.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 400, easing = easeOutEasing)
-                )
-            }
-            launch {
-                brandSlideUpDp.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 400, easing = easeOutEasing)
-                )
+            // If local startup is still running after 2000ms, keep final frame & loading bar live up to 1500ms more
+            if (!latestIsAppReady) {
+                var waitedNs = 0L
+                var lastNs = 0L
+                while (!latestIsAppReady && waitedNs < EXTRA_READY_WAIT_MAX_NS) {
+                    withFrameNanos { frameNs ->
+                        if (lastNs != 0L) {
+                            waitedNs += (frameNs - lastNs).coerceAtLeast(0L)
+                            postMasterExtraMs = waitedNs / 1_000_000f
+                        }
+                        lastNs = frameNs
+                    }
+                }
             }
         }
 
-        // 700ms: Entry finishes -> subtle breathing pulse (1.0 <-> 1.035, 1.8s) + floating (+/-6dp, 2.4s)
-        launch {
-            delay(700L)
-            launch {
-                logoBreathScale.animateTo(
-                    targetValue = 1.035f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse
-                    )
-                )
+        SplashTiming.log("fade-out started")
+        val baseExtraMs = postMasterExtraMs
+        var fadeStartNs = 0L
+        while (true) {
+            var elapsedFadeMs = 0f
+            withFrameNanos { frameNs ->
+                if (fadeStartNs == 0L) {
+                    fadeStartNs = frameNs
+                }
+                elapsedFadeMs = ((frameNs - fadeStartNs) / 1_000_000f).coerceAtLeast(0f)
+                postMasterExtraMs = baseExtraMs + elapsedFadeMs
             }
-            launch {
-                logoFloatOffsetDp.animateTo(
-                    targetValue = -6f,
-                    animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing)
-                )
-                logoFloatOffsetDp.animateTo(
-                    targetValue = 6f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse
-                    )
-                )
-            }
+            val fraction = (elapsedFadeMs / FADE_OUT_DURATION_MS).coerceIn(0f, 1f)
+            splashAlpha.snapTo(1f - FastOutSlowInEasing.transform(fraction))
+            if (fraction >= 1f) break
         }
-
-        // 1000ms (300ms after 700ms entry): One diagonal white shimmer across the logo shape only
-        launch {
-            delay(1000L)
-            logoShimmerProgress.snapTo(0f)
-            logoShimmerProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing)
-            )
-            logoShimmerProgress.snapTo(-1f)
-        }
-
-        // 900ms: Tagline "Your window to the web" fades in to alpha 0.8
-        launch {
-            delay(900L)
-            taglineAlpha.animateTo(
-                targetValue = 0.8f,
-                animationSpec = tween(durationMillis = 420, easing = easeOutEasing)
-            )
-        }
-
-        // Minimum 1800ms display time, exit as soon as ready, max 3000ms total
-        delay(1800L)
-        val elapsedMs = SystemClock.elapsedRealtime() - startTimeMs
-        val remainingMaxWaitMs = (3000L - elapsedMs).coerceAtLeast(0L)
-        if (!latestIsAppReady && remainingMaxWaitMs > 0L) {
-            withTimeoutOrNull(remainingMaxWaitMs) {
-                snapshotFlow { latestIsAppReady }.first { it }
-            }
-        }
-
-        splashAlpha.animateTo(
-            targetValue = 0f,
-            animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
-        )
         latestOnFinished()
+    }
+
+    // All animation values are derived deterministically from master.value (plus post-master wait time)
+    val t = if (animationsDisabled) 1f else master.value.coerceIn(0f, 1f)
+    val continuousMs = if (animationsDisabled) 0f else (t * MASTER_DURATION_MS) + postMasterExtraMs
+
+    // Logo entry (scale 0.6f..1.0f with small overshoot, alpha 0f..1f, rotationY 55deg..0deg): master 0.00f..0.35f
+    val logoEntryFraction = (t / 0.35f).coerceIn(0f, 1f)
+    val logoEntryScale = if (animationsDisabled) {
+        1f
+    } else {
+        0.6f + 0.4f * overshootEasing.transform(logoEntryFraction)
+    }
+    val logoEntryAlpha = if (animationsDisabled) {
+        1f
+    } else {
+        FastOutSlowInEasing.transform((logoEntryFraction / 0.60f).coerceIn(0f, 1f))
+    }
+    val logoRotationY = if (animationsDisabled) {
+        0f
+    } else {
+        55f * (1f - FastOutSlowInEasing.transform(logoEntryFraction))
+    }
+
+    // "Ujan" and "BROWSER" fade and slide up: master 0.22f..0.45f
+    val brandEase = easeOutEasing.transform(((t - 0.22f) / 0.23f).coerceIn(0f, 1f))
+    val brandAlpha = if (animationsDisabled) 1f else brandEase
+    val brandSlideUpDp = if (animationsDisabled) 0f else 18f * (1f - brandEase)
+
+    // Tagline fade: master 0.45f..0.65f
+    val taglineEase = easeOutEasing.transform(((t - 0.45f) / 0.20f).coerceIn(0f, 1f))
+    val taglineAlpha = if (animationsDisabled) 0.8f else 0.8f * taglineEase
+
+    // Loading bar visible and shimmering from master 0.12f
+    val loadingBarAlpha = if (animationsDisabled) {
+        1f
+    } else {
+        easeOutEasing.transform(((t - 0.12f) / 0.15f).coerceIn(0f, 1f))
+    }
+    val loadingShimmerFraction = if (animationsDisabled) {
+        0.5f
+    } else {
+        val barStartMs = 0.12f * MASTER_DURATION_MS
+        val phase = ((continuousMs - barStartMs).coerceAtLeast(0f) % 1150f) / 1150f
+        FastOutSlowInEasing.transform(phase)
+    }
+
+    // One light sweep across the logo: master 0.50f..0.78f
+    val logoShimmerProgress = if (!animationsDisabled && t in 0.50f..0.78f) {
+        FastOutSlowInEasing.transform(((t - 0.50f) / 0.28f).coerceIn(0f, 1f))
+    } else {
+        -1f
+    }
+
+    // Continuous ambient motion driven from master time
+    val orbitDegrees = if (animationsDisabled) {
+        35f
+    } else {
+        ((continuousMs / 4400f) * 360f) % 360f
+    }
+    val pulsingGlowAlpha = if (animationsDisabled) {
+        0.35f
+    } else {
+        0.35f - 0.10f * cos(Math.PI * continuousMs / 1600.0).toFloat()
+    }
+    val ambientMs = (continuousMs - 0.35f * MASTER_DURATION_MS).coerceAtLeast(0f)
+    val logoBreathScale = if (animationsDisabled || t < 0.35f) {
+        1f
+    } else {
+        1f + 0.0175f * (1f - cos(Math.PI * ambientMs / 1800.0).toFloat())
+    }
+    val logoFloatOffsetDp = if (animationsDisabled || t < 0.35f) {
+        0f
+    } else {
+        -6f * sin(Math.PI * ambientMs / 1200.0).toFloat()
     }
 
     val blockClicksInteraction = remember { MutableInteractionSource() }
@@ -384,12 +384,12 @@ fun UjanSplashScreen(
                     modifier = Modifier
                         .graphicsLayer {
                             cameraDistance = 14f * density
-                            val combinedScale = logoEntryScale.value * logoBreathScale.value
+                            val combinedScale = logoEntryScale * logoBreathScale
                             scaleX = combinedScale
                             scaleY = combinedScale
-                            rotationY = logoRotationY.value
-                            translationY = logoFloatOffsetDp.value * density
-                            alpha = logoEntryAlpha.value
+                            rotationY = logoRotationY
+                            translationY = logoFloatOffsetDp * density
+                            alpha = logoEntryAlpha
                         }
                 ) {
                     Image(
@@ -404,10 +404,9 @@ fun UjanSplashScreen(
                             }
                             .drawWithContent {
                                 drawContent()
-                                val progress = logoShimmerProgress.value
-                                if (progress in 0f..1f) {
+                                if (logoShimmerProgress in 0f..1f) {
                                     val bandWidth = size.width * 0.44f
-                                    val startX = -bandWidth + (size.width + bandWidth * 2f) * progress
+                                    val startX = -bandWidth + (size.width + bandWidth * 2f) * logoShimmerProgress
                                     val sweepEndOffset = Offset(
                                         x = startX + bandWidth,
                                         y = size.height * 0.42f
@@ -436,7 +435,7 @@ fun UjanSplashScreen(
             // Thin elliptical cyan dot orbit with fading trail
             EllipticalCyanOrbit(
                 orbitDegrees = orbitDegrees,
-                alpha = logoEntryAlpha.value,
+                alpha = logoEntryAlpha,
                 modifier = Modifier
                     .width(orbitWidth)
                     .height(34.dp)
@@ -444,12 +443,12 @@ fun UjanSplashScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Brand Name & Subtitle (450ms fade in + 18dp slide-up over 400ms ease-out)
+            // Brand Name & Subtitle (master 0.22f..0.45f fade in + 18dp slide-up)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.graphicsLayer {
-                    alpha = brandAlpha.value
-                    translationY = brandSlideUpDp.value * density
+                    alpha = brandAlpha
+                    translationY = brandSlideUpDp * density
                 }
             ) {
                 Text(
@@ -475,7 +474,7 @@ fun UjanSplashScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 900ms tagline fade in
+            // Tagline fade in (master 0.45f..0.65f)
             Text(
                 text = "Your window to the web",
                 fontFamily = PlusJakartaSansFontFamily,
@@ -485,14 +484,14 @@ fun UjanSplashScreen(
                 color = SplashTaglineIce,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.graphicsLayer {
-                    alpha = taglineAlpha.value
+                    alpha = taglineAlpha
                 }
             )
 
             Spacer(modifier = Modifier.height(52.dp))
         }
 
-        // Bottom 4dp x 140dp rounded loading bar with continuous cyan shimmer
+        // Bottom 4dp x 140dp rounded loading bar with continuous cyan shimmer (visible from master 0.12f)
         CyanShimmerLoadingBar(
             progressFraction = loadingShimmerFraction,
             animationsDisabled = animationsDisabled,
@@ -500,7 +499,7 @@ fun UjanSplashScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 36.dp)
-                .graphicsLayer { alpha = loadingBarAlpha.value }
+                .graphicsLayer { alpha = loadingBarAlpha }
         )
     }
 }

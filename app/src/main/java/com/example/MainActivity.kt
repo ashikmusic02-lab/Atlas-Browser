@@ -11,12 +11,19 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.SideEffect
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.browser.UrlClassifier
 import com.example.notifications.ForegroundNotificationBus
 import com.example.notifications.NotificationChannelManager
 import com.example.notifications.NotificationPayloadParser
 import com.example.ui.AtlasBrowserApp
 import com.example.ui.BrowserViewModel
 import com.example.ui.BrowserViewModelFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : FragmentActivity() {
 
@@ -29,7 +36,13 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         var isFirstFrameReady = false
         splashScreen.setKeepOnScreenCondition {
-            !isFirstFrameReady && viewModel.showColdStartSplash.value
+            if (!viewModel.showColdStartSplash.value) {
+                false
+            } else {
+                val readyOrTimedOut = viewModel.isAppReadyForSplash.value ||
+                    SplashTiming.elapsedSinceProcessStartMs() >= SYSTEM_SPLASH_MAX_HOLD_MS
+                !(readyOrTimedOut && isFirstFrameReady)
+            }
         }
         splashScreen.setOnExitAnimationListener { splashScreenView ->
             splashScreenView.remove()
@@ -42,10 +55,15 @@ class MainActivity : FragmentActivity() {
         } else {
             enableEdgeToEdge()
         }
-        NotificationChannelManager.ensureChannelsCreated(this)
         com.example.ads.AdMobManager.registerAppLifecycle(application)
-        com.example.ads.UmpConsentManager.requestConsent(this) { _ -> }
-        handleIncomingIntent(intent)
+        lifecycleScope.launch {
+            viewModel.showColdStartSplash.first { !it }
+            withContext(Dispatchers.IO) {
+                NotificationChannelManager.ensureChannelsCreated(applicationContext)
+            }
+            com.example.ads.UmpConsentManager.requestConsent(this@MainActivity) { _ -> }
+        }
+        handleIncomingIntent(intent, isColdStart = true)
         setContent {
             SideEffect {
                 isFirstFrameReady = true
@@ -58,7 +76,10 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         ForegroundNotificationBus.setAppInForeground(true)
         com.example.ads.AdMobManager.onAppResumed(this)
-        viewModel.refreshNotificationPermissionState()
+        if (!viewModel.showColdStartSplash.value) {
+            viewModel.refreshNotificationPermissionState()
+            viewModel.refreshDefaultBrowserStatusAsync()
+        }
         viewModel.onActivityResume()
         updateSecureWindowFlag(viewModel.computeShouldSecureWindow())
     }
@@ -80,10 +101,10 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, isColdStart = false)
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, isColdStart: Boolean) {
         if (intent == null) return
         if (intent.getBooleanExtra(EXTRA_INTENT_HANDLED, false)) {
             return
@@ -98,15 +119,27 @@ class MainActivity : FragmentActivity() {
         }
 
         if (intent.action == Intent.ACTION_VIEW) {
-            val url = intent.dataString
-            if (!url.isNullOrBlank()) {
+            val validHttpUrl = extractValidExternalHttpUrl(intent)
+            if (validHttpUrl != null) {
                 intent.putExtra(EXTRA_INTENT_HANDLED, true)
-                viewModel.openIncomingUrl(url)
+                if (isColdStart) {
+                    viewModel.markLaunchedWithExternalHttpIntent()
+                }
+                viewModel.openIncomingUrl(validHttpUrl)
             }
         }
     }
 
+    private fun extractValidExternalHttpUrl(intent: Intent): String? {
+        val data = intent.data ?: return null
+        val scheme = data.scheme?.lowercase(Locale.US) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val rawUrl = intent.dataString?.trim()?.takeIf { it.isNotEmpty() } ?: data.toString().trim()
+        return rawUrl.takeIf { UrlClassifier.isValidExternalHttpUrl(it) }
+    }
+
     private companion object {
         const val EXTRA_INTENT_HANDLED = "com.example.EXTRA_INTENT_HANDLED"
+        const val SYSTEM_SPLASH_MAX_HOLD_MS = 2500L
     }
 }
