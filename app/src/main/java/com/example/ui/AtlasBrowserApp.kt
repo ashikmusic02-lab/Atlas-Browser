@@ -12,8 +12,11 @@ import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -115,6 +118,7 @@ import com.example.ui.screens.LegalDocument
 import com.example.ui.screens.LegalDocumentReaderScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TabSwitcherOverlay
+import com.example.ui.screens.UjanSplashScreen
 import com.example.ui.theme.AtlasBrowserTheme
 import com.example.ui.theme.IncognitoAccent
 import com.example.ui.theme.IncognitoMuted
@@ -161,6 +165,8 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val notificationPreferences by viewModel.notificationPreferences.collectAsStateWithLifecycle()
     val notificationPermissionState by viewModel.notificationPermissionState.collectAsStateWithLifecycle()
     val foregroundNotification by viewModel.foregroundNotification.collectAsStateWithLifecycle()
+    val showColdStartSplash by viewModel.showColdStartSplash.collectAsStateWithLifecycle()
+    val isAppReadyForSplash by viewModel.isAppReadyForSplash.collectAsStateWithLifecycle()
     val hostActivity = remember(context) { context.findActivity() }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -262,8 +268,9 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
 
     val isBrowsingWebPage = destination == BrowserDestination.HOME && !activeTab.isStartPage
 
-    // Section 9: Adaptive Banner appears ONLY on website pages, never on Home or Discover
-    val showBottomBannerSlot = isBrowsingWebPage &&
+    // Section 9: Adaptive Banner appears ONLY on website pages, never on Home, Discover, or during splash
+    val showBottomBannerSlot = !showColdStartSplash &&
+        isBrowsingWebPage &&
         remoteConfigVerified &&
         effectiveAdConfig.adsEnabled &&
         effectiveAdConfig.bannerEnabled
@@ -328,6 +335,29 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
+    }
+
+    val componentActivity = hostActivity as? ComponentActivity
+    LaunchedEffect(componentActivity, showColdStartSplash, isDarkTheme) {
+        componentActivity?.let { activity ->
+            if (showColdStartSplash || isDarkTheme) {
+                activity.enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                    navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                )
+            } else {
+                activity.enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    ),
+                    navigationBarStyle = SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                )
+            }
+        }
     }
 
     AtlasBrowserTheme(darkTheme = isDarkTheme) {
@@ -884,6 +914,17 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                         modifier = Modifier.fillMaxSize()
                     )
                 }
+            }
+
+            if (showColdStartSplash) {
+                BackHandler(enabled = true) {}
+                UjanSplashScreen(
+                    isAppReady = isAppReadyForSplash,
+                    onFinished = viewModel::dismissColdStartSplash,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(200f)
+                )
             }
         }
     }

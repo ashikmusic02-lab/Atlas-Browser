@@ -1,11 +1,15 @@
 package com.example
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.SideEffect
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.example.notifications.ForegroundNotificationBus
 import com.example.notifications.NotificationChannelManager
 import com.example.notifications.NotificationPayloadParser
@@ -20,13 +24,31 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        var isFirstFrameReady = false
+        splashScreen.setKeepOnScreenCondition {
+            !isFirstFrameReady && viewModel.showColdStartSplash.value
+        }
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
+            splashScreenView.remove()
+        }
+        if (viewModel.showColdStartSplash.value) {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+                navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            )
+        } else {
+            enableEdgeToEdge()
+        }
         NotificationChannelManager.ensureChannelsCreated(this)
         com.example.ads.AdMobManager.registerAppLifecycle(application)
         com.example.ads.UmpConsentManager.requestConsent(this) { _ -> }
         handleIncomingIntent(intent)
         setContent {
+            SideEffect {
+                isFirstFrameReady = true
+            }
             AtlasBrowserApp(viewModel = viewModel)
         }
     }

@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.AtlasBrowser" parent="android:Theme.DeviceDefault.NoActionBar" />
+    <style name="Theme.AtlasBrowser" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#02104F</item>
+    </style>
+
+    <style name="Theme.AtlasBrowser.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#02104F</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_transparent_icon</item>
+        <item name="postSplashScreenTheme">@style/Theme.AtlasBrowser</item>
+    </style>
 </resources>

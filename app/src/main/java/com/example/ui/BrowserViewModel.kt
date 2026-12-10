@@ -170,6 +170,16 @@ class BrowserViewModel(
     private val _isResolvingSmartLink = MutableStateFlow(false)
     val isResolvingSmartLink: StateFlow<Boolean> = _isResolvingSmartLink.asStateFlow()
 
+    private val _isAppReadyForSplash = MutableStateFlow(false)
+    val isAppReadyForSplash: StateFlow<Boolean> = _isAppReadyForSplash.asStateFlow()
+
+    private val _showColdStartSplash = MutableStateFlow(true)
+    val showColdStartSplash: StateFlow<Boolean> = _showColdStartSplash.asStateFlow()
+
+    fun dismissColdStartSplash() {
+        _showColdStartSplash.value = false
+    }
+
     val notificationPreferences: StateFlow<NotificationPreferences> =
         notificationRepository.notificationPreferences
             .stateIn(viewModelScope, SharingStarted.Eagerly, NotificationPreferences())
@@ -384,14 +394,19 @@ class BrowserViewModel(
         })
 
         viewModelScope.launch(Dispatchers.IO) {
-            persistedAdState = repository.loadOrInitAdState()
-            repository.seedDefaultShortcutsIfEmpty()
-            _continueWhereYouLeft.value = continueWhereYouLeftStore.loadEntries()
-            loadRemoteAppConfigInternal()
-            loadDiscoverFeedInternal(forceRefresh = false)
-            loadRemoteShortcutsInternal()
-            restoreSavedNormalTabs()
-            refreshDownloadStatusesInternal()
+            try {
+                persistedAdState = repository.loadOrInitAdState()
+                repository.seedDefaultShortcutsIfEmpty()
+                _continueWhereYouLeft.value = continueWhereYouLeftStore.loadEntries()
+                loadRemoteAppConfigInternal()
+                loadDiscoverFeedInternal(forceRefresh = false)
+                loadRemoteShortcutsInternal()
+                restoreSavedNormalTabs()
+                _isAppReadyForSplash.value = true
+                refreshDownloadStatusesInternal()
+            } finally {
+                _isAppReadyForSplash.value = true
+            }
         }
 
         if (firebaseProvider.availability.isConfigured) {
@@ -1520,6 +1535,9 @@ class BrowserViewModel(
     }
 
     private fun canShowInterstitialSafely(allowModalBypass: Boolean = false): Boolean {
+        if (_showColdStartSplash.value) {
+            return false
+        }
         val hasActiveDownloads = _pendingDownloadPrompt.value != null ||
             downloads.value.any { it.status == "RUNNING" || it.status == "QUEUED" }
         if (_fullscreenWebView.value != null || hasActiveDownloads) {
