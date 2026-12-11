@@ -14,7 +14,7 @@ class IncognitoLockStateTest {
     fun `browser settings default values match privacy requirements`() {
         val defaults = BrowserSettings()
         assertTrue(defaults.blockScreenshotsInIncognito)
-        assertFalse(defaults.lockIncognitoWhenLeaving)
+        assertTrue(defaults.lockIncognitoWhenLeaving)
         assertEquals(
             "Set a screen lock (PIN, pattern, password or fingerprint) in your phone settings to use this.",
             DeviceAuthSupport.MESSAGE_DEVICE_LOCK_REQUIRED

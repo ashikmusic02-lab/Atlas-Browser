@@ -100,6 +100,7 @@ import com.example.smartlink.SmartLinkAction
 import com.example.smartlink.SmartLinkCoordinator
 import com.example.smartlink.SmartLinkNotice
 import com.example.smartlink.SmartLinkResolver
+import com.example.ui.screens.DeviceAuthSupport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -526,12 +527,20 @@ class BrowserViewModel(
     private val consumedNotificationTapKeys = java.util.Collections.synchronizedSet(linkedSetOf<String>())
     private var sessionRestored = false
 
+    private fun canLockIncognitoWithDeviceAuth(): Boolean {
+        return DeviceAuthSupport.canAuthenticateWithDeviceLock(
+            getApplication<Application>().applicationContext
+        )
+    }
+
     private val processLifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStop(owner: LifecycleOwner) {
             val activityChangingConfig =
                 AdMobManager.currentResumedActivity()?.isChangingConfigurations == true
+            val lockEnabledWithDeviceAuth =
+                settings.value.lockIncognitoWhenLeaving && canLockIncognitoWithDeviceAuth()
             val lockedNow = incognitoLockState.onAppBackgrounded(
-                lockEnabled = settings.value.lockIncognitoWhenLeaving,
+                lockEnabled = lockEnabledWithDeviceAuth,
                 hasIncognitoTabs = _tabs.value.any { it.isIncognito },
                 isChangingConfigurations = activityChangingConfig
             )
@@ -542,8 +551,10 @@ class BrowserViewModel(
         }
 
         override fun onStart(owner: LifecycleOwner) {
+            val lockEnabledWithDeviceAuth =
+                settings.value.lockIncognitoWhenLeaving && canLockIncognitoWithDeviceAuth()
             incognitoLockState.onAppForegrounded(
-                lockEnabled = settings.value.lockIncognitoWhenLeaving,
+                lockEnabled = lockEnabledWithDeviceAuth,
                 hasIncognitoTabs = _tabs.value.any { it.isIncognito }
             )
             _isIncognitoLocked.value = incognitoLockState.isLocked

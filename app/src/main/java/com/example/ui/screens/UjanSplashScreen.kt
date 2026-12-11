@@ -46,14 +46,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
@@ -83,11 +81,6 @@ private val SplashRadialGlowColor = Color(0xFF3B82F6)
 private val SplashOrbitCyan = Color(0xFF78DCFF)
 private val SplashSubtitleBlue = Color(0xFF9FD0FF)
 private val SplashTaglineIce = Color(0xFFC8E1FF)
-
-private const val MASTER_DURATION_MS = 2000
-private const val SYSTEM_SPLASH_TIMEOUT_MS = 2500L
-private const val EXTRA_READY_WAIT_MAX_NS = 1_500_000_000L
-private const val FADE_OUT_DURATION_MS = 250f
 
 @Composable
 fun UjanSplashScreen(
@@ -123,8 +116,11 @@ fun UjanSplashScreen(
         BitmapPainter(image = logoBitmap, filterQuality = FilterQuality.High)
     }
     val logoAspectRatio = remember(logoBitmap) {
-        if (logoBitmap.height > 0) logoBitmap.width.toFloat() / logoBitmap.height.toFloat()
-        else 1043f / 798f
+        if (logoBitmap.height > 0) {
+            logoBitmap.width.toFloat() / logoBitmap.height.toFloat()
+        } else {
+            1f
+        }
     }
 
     val master = remember { Animatable(0f) }
@@ -147,7 +143,7 @@ fun UjanSplashScreen(
             master.snapTo(1f)
             if (!latestIsAppReady) {
                 val remainingToSystemRelease =
-                    (SYSTEM_SPLASH_TIMEOUT_MS - SplashTiming.elapsedSinceProcessStartMs()).coerceAtLeast(0L)
+                    SplashTiming.remainingSystemSplashWaitMs(SplashTiming.elapsedSinceProcessStartMs())
                 if (remainingToSystemRelease > 0L) {
                     withTimeoutOrNull(remainingToSystemRelease) {
                         snapshotFlow { latestIsAppReady }.first { it }
@@ -163,18 +159,18 @@ fun UjanSplashScreen(
                     }
                 }
             } else {
-                delay(800L)
+                delay(SplashTiming.STATIC_ANIMATIONS_DISABLED_HOLD_MS)
             }
             SplashTiming.log("fade-out started")
             latestOnFinished()
             return@LaunchedEffect
         }
 
-        // Wait until the system splash is ready to hand off (local ready or 2500ms since start)
-        // so the deterministic master animation never advances invisibly under the system splash.
+        // Wait until the system splash hands off (local ready or 2500ms since process start)
+        // so the deterministic master animation never runs unseen underneath the system splash.
         if (!latestIsAppReady) {
             val remainingToSystemRelease =
-                (SYSTEM_SPLASH_TIMEOUT_MS - SplashTiming.elapsedSinceProcessStartMs()).coerceAtLeast(0L)
+                SplashTiming.remainingSystemSplashWaitMs(SplashTiming.elapsedSinceProcessStartMs())
             if (remainingToSystemRelease > 0L) {
                 withTimeoutOrNull(remainingToSystemRelease) {
                     snapshotFlow { latestIsAppReady }.first { it }
@@ -187,11 +183,13 @@ fun UjanSplashScreen(
         SplashTiming.log("first frame drawn")
 
         if (latestSkipMinimumWait) {
+            // ACTION_VIEW external link launch: short fade only once ready
             master.snapTo(1f)
             if (!latestIsAppReady) {
                 var waitedNs = 0L
                 var lastNs = 0L
-                while (!latestIsAppReady && waitedNs < EXTRA_READY_WAIT_MAX_NS) {
+                val maxWaitNs = SplashTiming.EXTRA_READY_WAIT_MAX_MS * 1_000_000L
+                while (!latestIsAppReady && waitedNs < maxWaitNs) {
                     withFrameNanos { frameNs ->
                         if (lastNs != 0L) {
                             waitedNs += (frameNs - lastNs).coerceAtLeast(0L)
@@ -204,28 +202,31 @@ fun UjanSplashScreen(
         } else {
             master.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = MASTER_DURATION_MS, easing = LinearEasing)
+                animationSpec = tween(
+                    durationMillis = SplashTiming.MASTER_DURATION_MS,
+                    easing = LinearEasing
+                )
             )
             SplashTiming.log("master clock finished")
 
-            // If local startup is still running after 2000ms, keep final frame & loading bar live up to 1500ms more
-            if (!latestIsAppReady) {
-                var waitedNs = 0L
-                var lastNs = 0L
-                while (!latestIsAppReady && waitedNs < EXTRA_READY_WAIT_MAX_NS) {
-                    withFrameNanos { frameNs ->
-                        if (lastNs != 0L) {
-                            waitedNs += (frameNs - lastNs).coerceAtLeast(0L)
-                            postMasterExtraMs = waitedNs / 1_000_000f
-                        }
-                        lastNs = frameNs
+            // Keep final frame fully visible for at least 1300ms (and wait up to +1500ms extra if not ready yet)
+            var holdNs = 0L
+            var lastNs = 0L
+            while (!SplashTiming.shouldFinishPostMasterHold(holdNs / 1_000_000L, latestIsAppReady)) {
+                withFrameNanos { frameNs ->
+                    if (lastNs != 0L) {
+                        holdNs += (frameNs - lastNs).coerceAtLeast(0L)
+                        postMasterExtraMs = holdNs / 1_000_000f
                     }
+                    lastNs = frameNs
                 }
             }
+            SplashTiming.log("post-master hold finished | ready=$latestIsAppReady")
         }
 
         SplashTiming.log("fade-out started")
         val baseExtraMs = postMasterExtraMs
+        val fadeDurationMs = SplashTiming.FADE_OUT_DURATION_MS.toFloat()
         var fadeStartNs = 0L
         while (true) {
             var elapsedFadeMs = 0f
@@ -236,16 +237,17 @@ fun UjanSplashScreen(
                 elapsedFadeMs = ((frameNs - fadeStartNs) / 1_000_000f).coerceAtLeast(0f)
                 postMasterExtraMs = baseExtraMs + elapsedFadeMs
             }
-            val fraction = (elapsedFadeMs / FADE_OUT_DURATION_MS).coerceIn(0f, 1f)
+            val fraction = (elapsedFadeMs / fadeDurationMs).coerceIn(0f, 1f)
             splashAlpha.snapTo(1f - FastOutSlowInEasing.transform(fraction))
             if (fraction >= 1f) break
         }
         latestOnFinished()
     }
 
-    // All animation values are derived deterministically from master.value (plus post-master wait time)
+    // All animation values derived deterministically from master.value (plus post-master live hold time)
     val t = if (animationsDisabled) 1f else master.value.coerceIn(0f, 1f)
-    val continuousMs = if (animationsDisabled) 0f else (t * MASTER_DURATION_MS) + postMasterExtraMs
+    val masterDurationMs = SplashTiming.MASTER_DURATION_MS.toFloat()
+    val continuousMs = if (animationsDisabled) 0f else (t * masterDurationMs) + postMasterExtraMs
 
     // Logo entry (scale 0.6f..1.0f with small overshoot, alpha 0f..1f, rotationY 55deg..0deg): master 0.00f..0.35f
     val logoEntryFraction = (t / 0.35f).coerceIn(0f, 1f)
@@ -283,7 +285,7 @@ fun UjanSplashScreen(
     val loadingShimmerFraction = if (animationsDisabled) {
         0.5f
     } else {
-        val barStartMs = 0.12f * MASTER_DURATION_MS
+        val barStartMs = 0.12f * masterDurationMs
         val phase = ((continuousMs - barStartMs).coerceAtLeast(0f) % 1150f) / 1150f
         FastOutSlowInEasing.transform(phase)
     }
@@ -296,17 +298,12 @@ fun UjanSplashScreen(
     }
 
     // Continuous ambient motion driven from master time
-    val orbitDegrees = if (animationsDisabled) {
-        35f
-    } else {
-        ((continuousMs / 4400f) * 360f) % 360f
-    }
     val pulsingGlowAlpha = if (animationsDisabled) {
         0.35f
     } else {
         0.35f - 0.10f * cos(Math.PI * continuousMs / 1600.0).toFloat()
     }
-    val ambientMs = (continuousMs - 0.35f * MASTER_DURATION_MS).coerceAtLeast(0f)
+    val ambientMs = (continuousMs - 0.35f * masterDurationMs).coerceAtLeast(0f)
     val logoBreathScale = if (animationsDisabled || t < 0.35f) {
         1f
     } else {
@@ -344,9 +341,8 @@ fun UjanSplashScreen(
             }
             .testTag("ujan_splash_screen")
     ) {
-        val logoWidth = min(maxWidth * 0.62f, maxHeight * 0.36f).coerceAtLeast(160.dp)
-        val glowSize = logoWidth * 1.65f
-        val orbitWidth = logoWidth * 0.96f
+        val logoWidth = min(maxWidth * 0.54f, maxHeight * 0.30f).coerceAtLeast(120.dp)
+        val glowSize = logoWidth * 1.55f
 
         Column(
             modifier = Modifier
@@ -430,18 +426,7 @@ fun UjanSplashScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // Thin elliptical cyan dot orbit with fading trail
-            EllipticalCyanOrbit(
-                orbitDegrees = orbitDegrees,
-                alpha = logoEntryAlpha,
-                modifier = Modifier
-                    .width(orbitWidth)
-                    .height(34.dp)
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Brand Name & Subtitle (master 0.22f..0.45f fade in + 18dp slide-up)
             Column(
@@ -501,61 +486,6 @@ fun UjanSplashScreen(
                 .padding(bottom = 36.dp)
                 .graphicsLayer { alpha = loadingBarAlpha }
         )
-    }
-}
-
-@Composable
-private fun EllipticalCyanOrbit(
-    orbitDegrees: Float,
-    alpha: Float,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier.graphicsLayer { this.alpha = alpha }) {
-        val rx = size.width * 0.44f
-        val ry = size.height * 0.32f
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-
-        // Subtle thin elliptical guide line
-        drawOval(
-            color = SplashOrbitCyan.copy(alpha = 0.14f),
-            topLeft = Offset(cx - rx, cy - ry),
-            size = Size(rx * 2f, ry * 2f),
-            style = Stroke(width = 1.dp.toPx())
-        )
-
-        // Two opposing satellites (primary + secondary) with smooth fading trails
-        val satellites = intArrayOf(0, 180)
-        val trailCount = 14
-        val baseDotRadius = 2.6.dp.toPx()
-
-        for ((satIndex, phaseOffset) in satellites.withIndex()) {
-            val scaleFactor = if (satIndex == 0) 1f else 0.78f
-            for (step in trailCount downTo 0) {
-                val angleDeg = orbitDegrees + phaseOffset - step * 4.8f
-                val angleRad = Math.toRadians(angleDeg.toDouble())
-                val x = cx + rx * cos(angleRad).toFloat()
-                val y = cy + ry * sin(angleRad).toFloat()
-
-                val depthBoost = 0.72f + 0.28f * ((sin(angleRad).toFloat() + 1f) * 0.5f)
-                val decay = 1f - (step.toFloat() / (trailCount + 1))
-                val dotAlpha = (decay * decay) * depthBoost * if (satIndex == 0) 0.95f else 0.7f
-                val dotRadius = baseDotRadius * scaleFactor * (0.45f + 0.55f * decay) * depthBoost
-
-                if (step <= 3) {
-                    drawCircle(
-                        color = SplashOrbitCyan.copy(alpha = dotAlpha * 0.28f),
-                        radius = dotRadius * 2.5f,
-                        center = Offset(x, y)
-                    )
-                }
-                drawCircle(
-                    color = SplashOrbitCyan.copy(alpha = dotAlpha),
-                    radius = dotRadius,
-                    center = Offset(x, y)
-                )
-            }
-        }
     }
 }
 

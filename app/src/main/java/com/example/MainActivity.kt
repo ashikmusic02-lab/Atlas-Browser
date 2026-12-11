@@ -40,7 +40,7 @@ class MainActivity : FragmentActivity() {
                 false
             } else {
                 val readyOrTimedOut = viewModel.isAppReadyForSplash.value ||
-                    SplashTiming.elapsedSinceProcessStartMs() >= SYSTEM_SPLASH_MAX_HOLD_MS
+                    SplashTiming.elapsedSinceProcessStartMs() >= SplashTiming.SYSTEM_SPLASH_MAX_HOLD_MS
                 !(readyOrTimedOut && isFirstFrameReady)
             }
         }
@@ -140,6 +140,5 @@ class MainActivity : FragmentActivity() {
 
     private companion object {
         const val EXTRA_INTENT_HANDLED = "com.example.EXTRA_INTENT_HANDLED"
-        const val SYSTEM_SPLASH_MAX_HOLD_MS = 2500L
     }
 }

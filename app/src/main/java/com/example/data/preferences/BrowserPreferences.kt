@@ -50,7 +50,7 @@ data class BrowserSettings(
     val askLocationPermission: Boolean = true,
     val askCameraMicPermission: Boolean = true,
     val blockScreenshotsInIncognito: Boolean = true,
-    val lockIncognitoWhenLeaving: Boolean = false
+    val lockIncognitoWhenLeaving: Boolean = true
 )
 
 data class SavedTabsSnapshot(
@@ -135,7 +135,7 @@ class BrowserPreferences(private val context: Context) : SmartLinkStateStore, No
             askLocationPermission = prefs[Keys.ASK_LOCATION_PERMISSION] ?: true,
             askCameraMicPermission = prefs[Keys.ASK_CAMERA_MIC_PERMISSION] ?: true,
             blockScreenshotsInIncognito = prefs[Keys.BLOCK_SCREENSHOTS_IN_INCOGNITO] ?: true,
-            lockIncognitoWhenLeaving = prefs[Keys.LOCK_INCOGNITO_WHEN_LEAVING] ?: false
+            lockIncognitoWhenLeaving = prefs[Keys.LOCK_INCOGNITO_WHEN_LEAVING] ?: true
         )
     }
 

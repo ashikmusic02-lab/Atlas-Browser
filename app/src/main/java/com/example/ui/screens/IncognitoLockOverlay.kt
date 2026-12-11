@@ -106,6 +106,10 @@ object DeviceAuthSupport {
         onSuccess: () -> Unit,
         onFailureOrCancel: () -> Unit
     ) {
+        if (!canAuthenticateWithDeviceLock(activity)) {
+            onSuccess()
+            return
+        }
         onStartSystemPrompt()
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -116,16 +120,19 @@ object DeviceAuthSupport {
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 super.onAuthenticationError(errorCode, errString)
-                val shouldTryLegacyCredentialFallback =
-                    Build.VERSION.SDK_INT < Build.VERSION_CODES.R && (
-                        errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
-                            errorCode == BiometricPrompt.ERROR_HW_UNAVAILABLE ||
-                            errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT ||
-                            errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL
-                        )
-                if (shouldTryLegacyCredentialFallback &&
+                val isCredentialUnavailable =
+                    errorCode == BiometricPrompt.ERROR_NO_BIOMETRICS ||
+                        errorCode == BiometricPrompt.ERROR_HW_UNAVAILABLE ||
+                        errorCode == BiometricPrompt.ERROR_HW_NOT_PRESENT ||
+                        errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL
+                if (isCredentialUnavailable &&
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
                     tryLaunchConfirmDeviceCredential(activity, confirmCredentialLauncher, onStartSystemPrompt)
                 ) {
+                    return
+                }
+                if (isCredentialUnavailable && !canAuthenticateWithDeviceLock(activity)) {
+                    onSuccess()
                     return
                 }
                 onFailureOrCancel()
@@ -201,7 +208,7 @@ fun IncognitoLockOverlay(
     }
     val logoAspectRatio = remember(logoBitmap) {
         if (logoBitmap.height > 0) logoBitmap.width.toFloat() / logoBitmap.height.toFloat()
-        else 1043f / 798f
+        else 1f
     }
     val blockClicksInteraction = remember { MutableInteractionSource() }
 

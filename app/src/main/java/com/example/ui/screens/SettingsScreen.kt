@@ -47,6 +47,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.data.auth.AuthUiState
 import com.example.data.preferences.BrowserSettings
@@ -99,9 +103,25 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showSearchEnginePicker by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showDeviceLockRequiredDialog by remember { mutableStateOf(false) }
+    var canUseDeviceLock by remember(context) {
+        mutableStateOf(DeviceAuthSupport.canAuthenticateWithDeviceLock(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canUseDeviceLock = DeviceAuthSupport.canAuthenticateWithDeviceLock(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -284,14 +304,18 @@ fun SettingsScreen(
                         icon = Icons.Default.Lock,
                         title = "Lock Incognito tabs when I leave the app",
                         subtitle = "Require fingerprint, face, or screen lock when returning to Incognito",
-                        checked = settings.lockIncognitoWhenLeaving,
+                        checked = settings.lockIncognitoWhenLeaving && canUseDeviceLock,
                         onCheckedChange = { wantEnable ->
                             if (!wantEnable) {
                                 onToggleLockIncognitoWhenLeaving(false)
-                            } else if (DeviceAuthSupport.canAuthenticateWithDeviceLock(context)) {
-                                onToggleLockIncognitoWhenLeaving(true)
                             } else {
-                                showDeviceLockRequiredDialog = true
+                                val available = DeviceAuthSupport.canAuthenticateWithDeviceLock(context)
+                                canUseDeviceLock = available
+                                if (available) {
+                                    onToggleLockIncognitoWhenLeaving(true)
+                                } else {
+                                    showDeviceLockRequiredDialog = true
+                                }
                             }
                         },
                         testTag = "setting_lock_incognito_when_leaving"

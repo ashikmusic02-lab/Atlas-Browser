@@ -70,7 +70,7 @@ fun DefaultBrowserPromptSheet(
     }
     val logoAspectRatio = remember(logoBitmap) {
         if (logoBitmap.height > 0) logoBitmap.width.toFloat() / logoBitmap.height.toFloat()
-        else 1043f / 798f
+        else 1f
     }
 
     ModalBottomSheet(
