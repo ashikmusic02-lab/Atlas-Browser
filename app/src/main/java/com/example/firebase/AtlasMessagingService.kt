@@ -22,6 +22,11 @@ class AtlasMessagingService : FirebaseMessagingService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    override fun onCreate() {
+        super.onCreate()
+        com.example.CrashReporter.install(applicationContext)
+    }
+
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         Log.i(TAG, "FCM registration token refreshed (length=${token.length})")

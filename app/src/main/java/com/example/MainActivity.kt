@@ -32,6 +32,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        CrashReporter.install(application)
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         var isFirstFrameReady = false

@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,13 +13,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Computer
@@ -57,11 +65,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
+import com.example.CrashReporter
 import com.example.data.auth.AuthUiState
 import com.example.data.preferences.BrowserSettings
 import com.example.data.preferences.SearchEngine
@@ -100,6 +111,7 @@ fun SettingsScreen(
     onOpenTermsAndConditions: () -> Unit,
     isDefaultBrowser: Boolean = false,
     onRequestDefaultBrowser: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -107,6 +119,10 @@ fun SettingsScreen(
     var showSearchEnginePicker by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showDeviceLockRequiredDialog by remember { mutableStateOf(false) }
+    var showCrashReportDialog by remember { mutableStateOf(false) }
+    var crashReportText by remember(context) {
+        mutableStateOf(CrashReporter.readCrashReport(context))
+    }
     var canUseDeviceLock by remember(context) {
         mutableStateOf(DeviceAuthSupport.canAuthenticateWithDeviceLock(context))
     }
@@ -115,6 +131,7 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 canUseDeviceLock = DeviceAuthSupport.canAuthenticateWithDeviceLock(context)
+                crashReportText = CrashReporter.readCrashReport(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -392,6 +409,16 @@ fun SettingsScreen(
                         subtitle = "Ujan Browser ${BuildConfig.VERSION_NAME}",
                         testTag = "setting_app_version"
                     )
+                    if (!crashReportText.isNullOrEmpty()) {
+                        HorizontalDivider(thickness = 0.5.dp)
+                        SettingsValueRow(
+                            icon = Icons.Default.BugReport,
+                            title = "Last crash report",
+                            subtitle = "View saved stack trace on this device",
+                            onClick = { showCrashReportDialog = true },
+                            testTag = "setting_last_crash_report"
+                        )
+                    }
                 }
             }
         }
@@ -485,6 +512,60 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showDeviceLockRequiredDialog = false }) {
                     Text("OK")
+                }
+            }
+        )
+    }
+
+    val activeCrashText = crashReportText
+    if (showCrashReportDialog && !activeCrashText.isNullOrEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showCrashReportDialog = false },
+            title = { Text("Last crash report") },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = activeCrashText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        ),
+                        modifier = Modifier.testTag("crash_report_text")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("Ujan Crash Report", activeCrashText)
+                        )
+                        onShowMessage("Crash report copied")
+                    },
+                    modifier = Modifier.testTag("crash_report_copy_button")
+                ) {
+                    Text("Copy")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        CrashReporter.clearCrashReport(context)
+                        crashReportText = null
+                        showCrashReportDialog = false
+                        onShowMessage("Crash report cleared")
+                    },
+                    modifier = Modifier.testTag("crash_report_clear_button")
+                ) {
+                    Text("Clear")
                 }
             }
         )

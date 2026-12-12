@@ -43,7 +43,8 @@ interface WebViewCallbacks {
     fun onFindResult(tabId: String, activeMatchOrdinal: Int, numberOfMatches: Int)
     fun onDownloadRequested(prompt: DownloadPrompt)
     fun onGeolocationPrompt(origin: String, callback: GeolocationPermissions.Callback)
-    fun onPermissionPrompt(request: PermissionRequest)
+    fun onPermissionPrompt(request: PermissionRequest, isIncognito: Boolean = false)
+    fun onPermissionRequestCanceled(request: PermissionRequest) {}
     fun onShowFileChooser(
         filePathCallback: ValueCallback<Array<Uri>>,
         allowMultiple: Boolean,
@@ -354,7 +355,14 @@ class WebViewPool(private val appContext: Context) {
 
                 override fun onPermissionRequest(request: PermissionRequest?) {
                     if (request != null) {
-                        callbacks.onPermissionPrompt(request)
+                        val isIncog = incognitoByTab[tab.id] ?: tab.isIncognito
+                        callbacks.onPermissionPrompt(request, isIncog)
+                    }
+                }
+
+                override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                    if (request != null) {
+                        callbacks.onPermissionRequestCanceled(request)
                     }
                 }
 

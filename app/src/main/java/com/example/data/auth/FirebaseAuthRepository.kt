@@ -1,6 +1,8 @@
 package com.example.data.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -95,6 +97,13 @@ class FirebaseAuthRepository(
     }
 
     override suspend fun signInWithGoogle(activityContext: Context): Result<BrowserUser> {
+        val hostActivity = findActivity(activityContext)
+        if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
+            Log.e(TAG, "Google Sign-In failed: a live host Activity context is required")
+            return Result.failure(
+                IllegalStateException("Unable to open Google Sign-In right now. Please try again.")
+            )
+        }
         val auth = firebaseProvider.auth
             ?: run {
                 Log.w(TAG, "Auth unavailable during signInWithGoogle")
@@ -111,12 +120,12 @@ class FirebaseAuthRepository(
             }
 
         return try {
-            val credentialManager = CredentialManager.create(activityContext)
+            val credentialManager = CredentialManager.create(hostActivity)
             val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(signInOption)
                 .build()
-            val cred = credentialManager.getCredential(activityContext, request).credential
+            val cred = credentialManager.getCredential(hostActivity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val idToken = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 val authResult = auth.signInWithCredential(
@@ -127,6 +136,7 @@ class FirebaseAuthRepository(
                 _currentUser.value = signedInUser
                 Result.success(signedInUser)
             } else {
+                Log.e(TAG, "Google Sign-In failed: unexpected credential type ${cred.type}")
                 Result.failure(IllegalStateException("Unexpected credential type received."))
             }
         } catch (e: NoCredentialException) {
@@ -139,10 +149,23 @@ class FirebaseAuthRepository(
             Result.failure(AuthCancelledException("Sign-in was cancelled."))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-In failed", e)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Google Sign-In failed", t)
+            val message = t.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Google Sign-In failed. Please try again."
+            val failure = if (t is Exception && !t.localizedMessage.isNullOrBlank()) {
+                t
+            } else {
+                IllegalStateException(message, t)
+            }
+            Result.failure(failure)
         }
+    }
+
+    private tailrec fun findActivity(context: Context?): Activity? = when (context) {
+        is Activity -> context
+        is ContextWrapper -> findActivity(context.baseContext)
+        else -> null
     }
 
     override suspend fun signOut(context: Context): Result<Unit> = withContext(NonCancellable) {

@@ -1,17 +1,23 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -38,6 +44,8 @@ import com.example.browser.DownloadPrompt
 import com.example.browser.FileChooserRequest
 import com.example.browser.FindInPageState
 import com.example.browser.IncognitoLockState
+import com.example.browser.MediaPermissionDecision
+import com.example.browser.MediaPermissionMemory
 import com.example.browser.OmniboxSuggestion
 import com.example.browser.UrlClassifier
 import com.example.browser.WebPermissionPrompt
@@ -145,6 +153,8 @@ class BrowserViewModel(
     val isIncognitoMultiProfileSupported: StateFlow<Boolean> = _isIncognitoMultiProfileSupported.asStateFlow()
 
     private val incognitoLockState = IncognitoLockState()
+    private val mediaPermissionMemory = MediaPermissionMemory()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val initialTab = BrowserTab(title = "Start Page", isStartPage = true)
 
@@ -907,27 +917,53 @@ class BrowserViewModel(
             emitSnackbar(msg)
             return
         }
+        val hostActivity = findActivity(activityContext)
+        if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
+            val msg = "Unable to start Google Sign-In right now. Please try again."
+            Log.e("Auth", "Google Sign-In aborted: no live host Activity available")
+            _authUiState.value = AuthUiState.Error(msg)
+            emitSnackbar(msg)
+            return
+        }
         AdMobManager.suppressNextAppOpen("google_sign_in")
         suppressIncognitoLock("google_sign_in")
         _authUiState.value = AuthUiState.Loading
         viewModelScope.launch {
-            val result = authRepository.signInWithGoogle(activityContext)
-            result.fold(
-                onSuccess = { user ->
-                    syncAuthUserState(user)
-                    emitSnackbar("Signed in as ${user.displayName ?: user.email ?: "Ujan User"}")
-                },
-                onFailure = { error ->
-                    if (error is AuthCancelledException) {
-                        _authUiState.value = AuthUiState.SignedOut
-                    } else {
-                        val message = error.localizedMessage ?: "Google Sign-In failed"
-                        _authUiState.value = AuthUiState.Error(message)
-                        emitSnackbar(message)
+            try {
+                val result = authRepository.signInWithGoogle(hostActivity)
+                result.fold(
+                    onSuccess = { user ->
+                        syncAuthUserState(user)
+                        emitSnackbar("Signed in as ${user.displayName ?: user.email ?: "Ujan User"}")
+                    },
+                    onFailure = { error ->
+                        if (error is AuthCancelledException) {
+                            _authUiState.value = AuthUiState.SignedOut
+                        } else {
+                            Log.e("Auth", "Google Sign-In failed in ViewModel", error)
+                            val message = error.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Google Sign-In failed"
+                            _authUiState.value = AuthUiState.Error(message)
+                            emitSnackbar(message)
+                        }
                     }
-                }
-            )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e("Auth", "Unexpected crash prevented during Google Sign-In", t)
+                val message = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "Google Sign-In failed. Please try again."
+                _authUiState.value = AuthUiState.Error(message)
+                emitSnackbar(message)
+            }
         }
+    }
+
+    private tailrec fun findActivity(context: Context?): Activity? = when (context) {
+        is Activity -> context
+        is ContextWrapper -> findActivity(context.baseContext)
+        else -> null
     }
 
     fun signOut(context: android.content.Context) {
@@ -1753,6 +1789,8 @@ class BrowserViewModel(
         incognitoLockState.onIncognitoTabsChanged(hasRemainingIncognito)
         _isIncognitoLocked.value = incognitoLockState.isLocked
         if (!hasRemainingIncognito) {
+            mediaPermissionMemory.clearIncognito()
+            clearPendingIncognitoPermissionPrompt()
             _attemptingOpenIncognito.value = false
             pendingIncognitoLaunchAfterUnlock = null
         }
@@ -1792,6 +1830,8 @@ class BrowserViewModel(
         incognitoLockState.onIncognitoTabsChanged(hasRemainingIncognito)
         _isIncognitoLocked.value = incognitoLockState.isLocked
         if (!hasRemainingIncognito) {
+            mediaPermissionMemory.clearIncognito()
+            clearPendingIncognitoPermissionPrompt()
             _attemptingOpenIncognito.value = false
             pendingIncognitoLaunchAfterUnlock = null
         }
@@ -2183,18 +2223,48 @@ class BrowserViewModel(
         }
     }
 
-    fun resolvePermissionPrompt(allow: Boolean) {
-        val prompt = _pendingPermissionPrompt.value ?: return
-        _pendingPermissionPrompt.value = null
-        when (prompt) {
-            is WebPermissionPrompt.Geolocation -> {
-                prompt.callback.invoke(prompt.origin, allow, false)
-            }
-            is WebPermissionPrompt.MediaCapture -> {
-                if (allow) {
-                    prompt.request.grant(prompt.request.resources)
-                } else {
-                    prompt.request.deny()
+    fun resolvePermissionPrompt(allow: Boolean, rememberBlockDecision: Boolean = true) {
+        runOnMainThread {
+            val prompt = _pendingPermissionPrompt.value ?: return@runOnMainThread
+            _pendingPermissionPrompt.value = null
+            when (prompt) {
+                is WebPermissionPrompt.Geolocation -> {
+                    prompt.callback.invoke(prompt.origin, allow, false)
+                }
+                is WebPermissionPrompt.MediaCapture -> {
+                    if (allow) {
+                        val allowCamera = prompt.needsCamera && hasOsPermission(Manifest.permission.CAMERA)
+                        val allowMicrophone = prompt.needsMicrophone && hasOsPermission(Manifest.permission.RECORD_AUDIO)
+                        if (allowCamera || allowMicrophone) {
+                            mediaPermissionMemory.recordDecision(
+                                origin = prompt.origin,
+                                isIncognito = prompt.isIncognito,
+                                needsCamera = allowCamera,
+                                needsMicrophone = allowMicrophone,
+                                allowed = true
+                            )
+                            prompt.requests.forEach { request ->
+                                grantMediaRequestSafely(
+                                    request = request,
+                                    allowCamera = allowCamera,
+                                    allowMicrophone = allowMicrophone
+                                )
+                            }
+                        } else {
+                            prompt.requests.forEach(::denyMediaRequestSafely)
+                        }
+                    } else {
+                        if (rememberBlockDecision) {
+                            mediaPermissionMemory.recordDecision(
+                                origin = prompt.origin,
+                                isIncognito = prompt.isIncognito,
+                                needsCamera = prompt.needsCamera,
+                                needsMicrophone = prompt.needsMicrophone,
+                                allowed = false
+                            )
+                        }
+                        prompt.requests.forEach(::denyMediaRequestSafely)
+                    }
                 }
             }
         }
@@ -2450,26 +2520,154 @@ class BrowserViewModel(
             callback.invoke(origin, false, false)
             return
         }
-        _pendingPermissionPrompt.value = WebPermissionPrompt.Geolocation(origin, callback)
+        runOnMainThread {
+            _pendingPermissionPrompt.value?.let(::answerPromptDenied)
+            _pendingPermissionPrompt.value = WebPermissionPrompt.Geolocation(origin, callback)
+        }
     }
 
-    override fun onPermissionPrompt(request: PermissionRequest) {
-        if (!settings.value.askCameraMicPermission) {
-            request.deny()
-            return
+    override fun onPermissionPrompt(request: PermissionRequest, isIncognito: Boolean) {
+        runOnMainThread {
+            if (!settings.value.askCameraMicPermission) {
+                denyMediaRequestSafely(request)
+                return@runOnMainThread
+            }
+            val resources = request.resources
+            val needsCamera = resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+            val needsMic = resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+            if (!needsCamera && !needsMic) {
+                denyMediaRequestSafely(request)
+                return@runOnMainThread
+            }
+
+            val origin = request.origin?.toString().orEmpty()
+            val hasCameraOs = hasOsPermission(Manifest.permission.CAMERA)
+            val hasMicOs = hasOsPermission(Manifest.permission.RECORD_AUDIO)
+
+            when (
+                mediaPermissionMemory.evaluate(
+                    origin = origin,
+                    isIncognito = isIncognito,
+                    needsCamera = needsCamera,
+                    needsMicrophone = needsMic,
+                    hasCameraOsPermission = hasCameraOs,
+                    hasMicrophoneOsPermission = hasMicOs
+                )
+            ) {
+                MediaPermissionDecision.GrantImmediately -> {
+                    grantMediaRequestSafely(
+                        request = request,
+                        allowCamera = needsCamera && hasCameraOs,
+                        allowMicrophone = needsMic && hasMicOs
+                    )
+                }
+                MediaPermissionDecision.DenySilently -> {
+                    denyMediaRequestSafely(request)
+                }
+                MediaPermissionDecision.ShowPrompt -> {
+                    val existing = _pendingPermissionPrompt.value
+                    if (existing is WebPermissionPrompt.MediaCapture &&
+                        existing.isIncognito == isIncognito &&
+                        MediaPermissionMemory.sameOrigin(existing.origin, origin)
+                    ) {
+                        if (existing.requests.none { it === request }) {
+                            _pendingPermissionPrompt.value = existing.copy(
+                                needsCamera = existing.needsCamera || needsCamera,
+                                needsMicrophone = existing.needsMicrophone || needsMic,
+                                requests = existing.requests + request
+                            )
+                        }
+                    } else {
+                        if (existing != null) {
+                            answerPromptDenied(existing)
+                        }
+                        _pendingPermissionPrompt.value = WebPermissionPrompt.MediaCapture(
+                            origin = origin,
+                            isIncognito = isIncognito,
+                            needsCamera = needsCamera,
+                            needsMicrophone = needsMic,
+                            requests = listOf(request)
+                        )
+                    }
+                }
+            }
         }
-        val needsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-        val needsMic = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-        if (!needsCamera && !needsMic) {
-            request.deny()
-            return
+    }
+
+    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+        runOnMainThread {
+            val current = _pendingPermissionPrompt.value as? WebPermissionPrompt.MediaCapture ?: return@runOnMainThread
+            if (current.requests.none { it === request || it == request }) return@runOnMainThread
+            val remaining = current.requests.filterNot { it === request || it == request }
+            if (remaining.isEmpty()) {
+                _pendingPermissionPrompt.value = null
+            } else {
+                _pendingPermissionPrompt.value = current.copy(
+                    needsCamera = remaining.any { PermissionRequest.RESOURCE_VIDEO_CAPTURE in it.resources },
+                    needsMicrophone = remaining.any { PermissionRequest.RESOURCE_AUDIO_CAPTURE in it.resources },
+                    requests = remaining
+                )
+            }
         }
-        _pendingPermissionPrompt.value = WebPermissionPrompt.MediaCapture(
-            origin = request.origin?.toString().orEmpty(),
-            needsCamera = needsCamera,
-            needsMicrophone = needsMic,
-            request = request
+    }
+
+    private fun clearPendingIncognitoPermissionPrompt() {
+        runOnMainThread {
+            val current = _pendingPermissionPrompt.value
+            if (current is WebPermissionPrompt.MediaCapture && current.isIncognito) {
+                _pendingPermissionPrompt.value = null
+                answerPromptDenied(current)
+            }
+        }
+    }
+
+    private fun answerPromptDenied(prompt: WebPermissionPrompt) {
+        when (prompt) {
+            is WebPermissionPrompt.Geolocation -> {
+                runCatching { prompt.callback.invoke(prompt.origin, false, false) }
+            }
+            is WebPermissionPrompt.MediaCapture -> {
+                prompt.requests.forEach(::denyMediaRequestSafely)
+            }
+        }
+    }
+
+    private fun grantMediaRequestSafely(
+        request: PermissionRequest,
+        allowCamera: Boolean,
+        allowMicrophone: Boolean
+    ) {
+        val toGrant = MediaPermissionMemory.filterGrantableResources(
+            requestedResources = request.resources,
+            allowCamera = allowCamera,
+            allowMicrophone = allowMicrophone
         )
+        runCatching {
+            if (toGrant.isNotEmpty()) {
+                request.grant(toGrant)
+            } else {
+                request.deny()
+            }
+        }
+    }
+
+    private fun denyMediaRequestSafely(request: PermissionRequest) {
+        runCatching { request.deny() }
+    }
+
+    private fun hasOsPermission(permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(
+            getApplication<Application>().applicationContext,
+            permission
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun runOnMainThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     override fun onShowFileChooser(
@@ -2526,6 +2724,8 @@ class BrowserViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        _pendingPermissionPrompt.value?.let(::answerPromptDenied)
+        _pendingPermissionPrompt.value = null
         ProcessLifecycleOwner.get().lifecycle.removeObserver(processLifecycleObserver)
         AdMobManager.setAppOpenBridge(null)
         _tabPreviews.value = emptyMap()

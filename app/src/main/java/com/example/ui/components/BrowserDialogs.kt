@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -87,21 +88,43 @@ fun WebPermissionDialog(
     onAllow: () -> Unit,
     onDeny: () -> Unit
 ) {
-    val (icon, permissionLabel) = when (prompt) {
-        is WebPermissionPrompt.Geolocation -> Icons.Default.LocationOn to "your device location"
-        is WebPermissionPrompt.MediaCapture -> {
-            val desc = when {
-                prompt.needsCamera && prompt.needsMicrophone -> "your camera and microphone"
-                prompt.needsCamera -> "your camera"
-                else -> "your microphone"
-            }
-            Icons.Default.Videocam to desc
+    val permissionLabel = when (prompt) {
+        is WebPermissionPrompt.Geolocation -> "your device location"
+        is WebPermissionPrompt.MediaCapture -> when {
+            prompt.needsCamera && prompt.needsMicrophone -> "your camera and microphone"
+            prompt.needsCamera -> "your camera"
+            else -> "your microphone"
         }
     }
 
     AlertDialog(
         onDismissRequest = onDeny,
-        icon = { Icon(icon, contentDescription = null) },
+        icon = {
+            when (prompt) {
+                is WebPermissionPrompt.Geolocation -> {
+                    Icon(Icons.Default.LocationOn, contentDescription = null)
+                }
+                is WebPermissionPrompt.MediaCapture -> {
+                    when {
+                        prompt.needsCamera && prompt.needsMicrophone -> {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = null)
+                                Icon(Icons.Default.Mic, contentDescription = null)
+                            }
+                        }
+                        prompt.needsCamera -> {
+                            Icon(Icons.Default.Videocam, contentDescription = null)
+                        }
+                        else -> {
+                            Icon(Icons.Default.Mic, contentDescription = null)
+                        }
+                    }
+                }
+            }
+        },
         title = { Text("Site Permission Request") },
         text = {
             Text(

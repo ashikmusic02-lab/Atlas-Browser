@@ -67,10 +67,25 @@ sealed interface WebPermissionPrompt {
 
     data class MediaCapture(
         override val origin: String,
+        val isIncognito: Boolean = false,
         val needsCamera: Boolean,
         val needsMicrophone: Boolean,
-        val request: PermissionRequest
-    ) : WebPermissionPrompt
+        val requests: List<PermissionRequest>
+    ) : WebPermissionPrompt {
+        constructor(
+            origin: String,
+            needsCamera: Boolean,
+            needsMicrophone: Boolean,
+            request: PermissionRequest,
+            isIncognito: Boolean = false
+        ) : this(
+            origin = origin,
+            isIncognito = isIncognito,
+            needsCamera = needsCamera,
+            needsMicrophone = needsMicrophone,
+            requests = listOf(request)
+        )
+    }
 }
 
 data class FileChooserRequest(

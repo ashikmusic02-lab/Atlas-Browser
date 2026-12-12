@@ -245,8 +245,12 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val allGranted = results.values.all { it }
-        viewModel.resolvePermissionPrompt(allGranted)
+        val anyGranted = results.values.any { it }
+        if (anyGranted) {
+            viewModel.resolvePermissionPrompt(allow = true)
+        } else {
+            viewModel.resolvePermissionPrompt(allow = false, rememberBlockDecision = false)
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -816,7 +820,8 @@ fun AtlasBrowserApp(viewModel: BrowserViewModel) {
                                     isDefaultBrowser = isDefaultBrowser,
                                     onRequestDefaultBrowser = {
                                         launchDefaultBrowserRequest(false)
-                                    }
+                                    },
+                                    onShowMessage = viewModel::showMessage
                                 )
                             }
                         }
