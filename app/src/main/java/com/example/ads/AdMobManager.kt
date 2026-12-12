@@ -82,6 +82,18 @@ object AdMobManager {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
 
+    private val mainThreadDispatcher = MainThreadDispatcher(
+        dispatchToMain = { action ->
+            mainScope.launch {
+                action()
+            }
+        }
+    )
+
+    private fun runOnMainThread(action: () -> Unit) {
+        mainThreadDispatcher.runOrPost(action)
+    }
+
     @Volatile
     private var appContext: Context? = null
 
@@ -245,185 +257,207 @@ object AdMobManager {
     }
 
     fun onConsentResult(context: Context, canRequestAds: Boolean) {
-        appContext = context.applicationContext
-        _consentGranted.value = canRequestAds
-        debugLog("ump_consent_result", "canRequestAds=$canRequestAds")
-        if (canRequestAds) {
-            initializeSdkAfterConsent(context.applicationContext)
-        } else {
-            clearAndCancelAllPreloads("consent_denied")
+        val applicationCtx = context.applicationContext
+        runOnMainThread {
+            appContext = applicationCtx
+            _consentGranted.value = canRequestAds
+            debugLog("ump_consent_result", "canRequestAds=$canRequestAds")
+            if (canRequestAds) {
+                initializeSdkAfterConsent(applicationCtx)
+            } else {
+                clearAndCancelAllPreloads("consent_denied")
+            }
         }
     }
 
     private fun initializeSdkAfterConsent(context: Context) {
-        if (_isSdkReady.value || isSdkInitializing) {
-            triggerEligiblePreloads()
-            return
-        }
-        if (!_consentGranted.value) {
-            debugLog("sdk_init_skipped", "no_consent")
-            return
-        }
-        isSdkInitializing = true
-        try {
-            val requestConfiguration = RequestConfiguration.Builder()
-                .setTagForChildDirectedTreatment(RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_FALSE)
-                .setTagForUnderAgeOfConsent(RequestConfiguration.TAG_FOR_UNDER_AGE_OF_CONSENT_FALSE)
-                .setMaxAdContentRating(RequestConfiguration.MAX_AD_CONTENT_RATING_T)
-                .build()
-            MobileAds.setRequestConfiguration(requestConfiguration)
-            MobileAds.initialize(context.applicationContext) {
-                isSdkInitializing = false
-                _isSdkReady.value = true
-                debugLog("sdk_initialized")
+        val applicationCtx = context.applicationContext
+        runOnMainThread {
+            if (_isSdkReady.value || isSdkInitializing) {
                 triggerEligiblePreloads()
+                return@runOnMainThread
             }
-        } catch (e: Exception) {
-            isSdkInitializing = false
-            debugLog("sdk_init_failed", e.message.orEmpty())
+            if (!_consentGranted.value) {
+                debugLog("sdk_init_skipped", "no_consent")
+                return@runOnMainThread
+            }
+            isSdkInitializing = true
+            try {
+                val requestConfiguration = RequestConfiguration.Builder()
+                    .setTagForChildDirectedTreatment(RequestConfiguration.TAG_FOR_CHILD_DIRECTED_TREATMENT_FALSE)
+                    .setTagForUnderAgeOfConsent(RequestConfiguration.TAG_FOR_UNDER_AGE_OF_CONSENT_FALSE)
+                    .setMaxAdContentRating(RequestConfiguration.MAX_AD_CONTENT_RATING_T)
+                    .build()
+                MobileAds.setRequestConfiguration(requestConfiguration)
+                MobileAds.initialize(applicationCtx) {
+                    runOnMainThread {
+                        isSdkInitializing = false
+                        _isSdkReady.value = true
+                        debugLog("sdk_initialized")
+                        triggerEligiblePreloads()
+                    }
+                }
+            } catch (e: Exception) {
+                isSdkInitializing = false
+                debugLog("sdk_init_failed", e.message.orEmpty())
+            }
         }
     }
 
     fun syncRemoteConfig(context: Context, isRemoteVerified: Boolean, config: RemoteAppConfig) {
-        appContext = context.applicationContext
-        val resolved = AdPolicyEngine.resolveEffectiveAdConfig(isRemoteVerified, config)
-        _effectiveAdConfig.value = resolved
-        debugLog(
-            "remote_ad_config_synced",
-            "verified=$isRemoteVerified adsEnabled=${resolved.adsEnabled} " +
-                "banner=${resolved.bannerEnabled} interstitial=${resolved.interstitialEnabled} " +
-                "rewarded=${resolved.rewardedEnabled} freq=${resolved.interstitialFrequency} " +
-                "minInterval=${resolved.minimumInterstitialInterval}"
-        )
-        if (!resolved.adsEnabled) {
-            clearAndCancelAllPreloads("ads_disabled_or_offline")
-        } else {
-            if (!resolved.interstitialEnabled) {
-                clearInterstitialPreload()
-                clearAppOpenPreload()
+        val applicationCtx = context.applicationContext
+        runOnMainThread {
+            appContext = applicationCtx
+            val resolved = AdPolicyEngine.resolveEffectiveAdConfig(isRemoteVerified, config)
+            _effectiveAdConfig.value = resolved
+            debugLog(
+                "remote_ad_config_synced",
+                "verified=$isRemoteVerified adsEnabled=${resolved.adsEnabled} " +
+                    "banner=${resolved.bannerEnabled} interstitial=${resolved.interstitialEnabled} " +
+                    "rewarded=${resolved.rewardedEnabled} freq=${resolved.interstitialFrequency} " +
+                    "minInterval=${resolved.minimumInterstitialInterval}"
+            )
+            if (!resolved.adsEnabled) {
+                clearAndCancelAllPreloads("ads_disabled_or_offline")
+            } else {
+                if (!resolved.interstitialEnabled) {
+                    clearInterstitialPreload()
+                    clearAppOpenPreload()
+                }
+                if (!resolved.rewardedEnabled) {
+                    clearRewardedPreload()
+                }
+                triggerEligiblePreloads()
             }
-            if (!resolved.rewardedEnabled) {
-                clearRewardedPreload()
+        }
+    }
+
+    fun onAppResumed(context: Context) {
+        val applicationCtx = context.applicationContext
+        runOnMainThread {
+            appContext = applicationCtx
+            if (context is MainActivity) {
+                resumedActivityRef = WeakReference(context)
+            }
+            if (interstitialWaitingResume) {
+                interstitialWaitingResume = false
+                interstitialFailedAttempts = 0
+            }
+            if (rewardedWaitingResume) {
+                rewardedWaitingResume = false
+                rewardedFailedAttempts = 0
+            }
+            if (appOpenWaitingResume) {
+                appOpenWaitingResume = false
+                appOpenFailedAttempts = 0
             }
             triggerEligiblePreloads()
         }
     }
 
-    fun onAppResumed(context: Context) {
-        appContext = context.applicationContext
-        if (context is MainActivity) {
-            resumedActivityRef = WeakReference(context)
-        }
-        if (interstitialWaitingResume) {
-            interstitialWaitingResume = false
-            interstitialFailedAttempts = 0
-        }
-        if (rewardedWaitingResume) {
-            rewardedWaitingResume = false
-            rewardedFailedAttempts = 0
-        }
-        if (appOpenWaitingResume) {
-            appOpenWaitingResume = false
-            appOpenFailedAttempts = 0
-        }
-        triggerEligiblePreloads()
-    }
-
     private fun triggerEligiblePreloads() {
-        if (!_isSdkReady.value || !_consentGranted.value) return
-        val config = _effectiveAdConfig.value
-        if (!config.adsEnabled) return
+        runOnMainThread {
+            if (!_isSdkReady.value || !_consentGranted.value) return@runOnMainThread
+            val config = _effectiveAdConfig.value
+            if (!config.adsEnabled) return@runOnMainThread
 
-        if (config.interstitialEnabled) {
-            preloadInterstitialIfNeeded()
-            preloadAppOpenIfNeeded()
-        }
-        if (config.rewardedEnabled) {
-            preloadRewardedIfNeeded()
+            if (config.interstitialEnabled) {
+                preloadInterstitialIfNeeded()
+                preloadAppOpenIfNeeded()
+            }
+            if (config.rewardedEnabled) {
+                preloadRewardedIfNeeded()
+            }
         }
     }
 
     private fun preloadInterstitialIfNeeded() {
-        val ctx = appContext ?: return
-        val config = _effectiveAdConfig.value
-        if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.interstitialEnabled) {
-            return
-        }
-        if (interstitialLoading || interstitialWaitingResume) return
-
-        val existing = interstitialAd
-        if (existing != null) {
-            if (!AdPolicyEngine.isAdExpired(
-                    interstitialLoadedAtMs,
-                    System.currentTimeMillis(),
-                    AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
-                )
-            ) {
-                return
+        runOnMainThread {
+            val ctx = appContext ?: return@runOnMainThread
+            val config = _effectiveAdConfig.value
+            if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.interstitialEnabled) {
+                return@runOnMainThread
             }
-            debugLog("interstitial_expired", "discarding_cached")
-            interstitialAd = null
-            interstitialLoadedAtMs = 0L
-        }
+            if (interstitialLoading || interstitialWaitingResume) return@runOnMainThread
 
-        val unitId = BuildConfig.ADMOB_INTERSTITIAL_ID
-        if (unitId.isBlank()) return
-
-        interstitialRetryJob?.cancel()
-        interstitialLoading = true
-        refreshInterstitialLoadingOrShowing()
-        adRequestsCount.incrementAndGet()
-        debugLog("interstitial_requested")
-
-        InterstitialAd.load(
-            ctx,
-            unitId,
-            AdRequest.Builder().build(),
-            object : InterstitialAdLoadCallback() {
-                override fun onAdLoaded(ad: InterstitialAd) {
-                    interstitialLoading = false
-                    interstitialAd = ad
-                    interstitialLoadedAtMs = System.currentTimeMillis()
-                    interstitialFailedAttempts = 0
-                    interstitialWaitingResume = false
-                    adLoadSuccessCount.incrementAndGet()
-                    debugLog("interstitial_loaded")
-                    val waiter = pendingInterstitialWaiter
-                    pendingInterstitialWaiter = null
-                    refreshInterstitialLoadingOrShowing()
-                    waiter?.invoke(ad)
+            val existing = interstitialAd
+            if (existing != null) {
+                if (!AdPolicyEngine.isAdExpired(
+                        interstitialLoadedAtMs,
+                        System.currentTimeMillis(),
+                        AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
+                    )
+                ) {
+                    return@runOnMainThread
                 }
+                debugLog("interstitial_expired", "discarding_cached")
+                interstitialAd = null
+                interstitialLoadedAtMs = 0L
+            }
 
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    interstitialLoading = false
-                    interstitialAd = null
-                    interstitialLoadedAtMs = 0L
-                    interstitialFailedAttempts++
-                    adLoadFailureCount.incrementAndGet()
-                    val waiter = pendingInterstitialWaiter
-                    pendingInterstitialWaiter = null
-                    refreshInterstitialLoadingOrShowing()
-                    waiter?.invoke(null)
-                    val delayMs = AdPolicyEngine.nextBackoffDelayMs(interstitialFailedAttempts)
-                    if (delayMs != null) {
-                        debugLog(
-                            "interstitial_failed",
-                            "code=${error.code} attempt=$interstitialFailedAttempts retryInMs=$delayMs"
-                        )
-                        interstitialRetryJob = mainScope.launch {
-                            delay(delayMs)
-                            preloadInterstitialIfNeeded()
+            val unitId = BuildConfig.ADMOB_INTERSTITIAL_ID
+            if (unitId.isBlank()) return@runOnMainThread
+
+            interstitialRetryJob?.cancel()
+            interstitialLoading = true
+            refreshInterstitialLoadingOrShowing()
+            adRequestsCount.incrementAndGet()
+            debugLog("interstitial_requested")
+
+            InterstitialAd.load(
+                ctx,
+                unitId,
+                AdRequest.Builder().build(),
+                object : InterstitialAdLoadCallback() {
+                    override fun onAdLoaded(ad: InterstitialAd) {
+                        runOnMainThread {
+                            interstitialLoading = false
+                            interstitialAd = ad
+                            interstitialLoadedAtMs = System.currentTimeMillis()
+                            interstitialFailedAttempts = 0
+                            interstitialWaitingResume = false
+                            adLoadSuccessCount.incrementAndGet()
+                            debugLog("interstitial_loaded")
+                            val waiter = pendingInterstitialWaiter
+                            pendingInterstitialWaiter = null
+                            refreshInterstitialLoadingOrShowing()
+                            waiter?.invoke(ad)
                         }
-                    } else {
-                        interstitialWaitingResume = true
-                        debugLog(
-                            "interstitial_failed",
-                            "code=${error.code} max_retries_reached waiting_resume"
-                        )
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        runOnMainThread {
+                            interstitialLoading = false
+                            interstitialAd = null
+                            interstitialLoadedAtMs = 0L
+                            interstitialFailedAttempts++
+                            adLoadFailureCount.incrementAndGet()
+                            val waiter = pendingInterstitialWaiter
+                            pendingInterstitialWaiter = null
+                            refreshInterstitialLoadingOrShowing()
+                            waiter?.invoke(null)
+                            val delayMs = AdPolicyEngine.nextBackoffDelayMs(interstitialFailedAttempts)
+                            if (delayMs != null) {
+                                debugLog(
+                                    "interstitial_failed",
+                                    "code=${error.code} attempt=$interstitialFailedAttempts retryInMs=$delayMs"
+                                )
+                                interstitialRetryJob = mainScope.launch {
+                                    delay(delayMs)
+                                    preloadInterstitialIfNeeded()
+                                }
+                            } else {
+                                interstitialWaitingResume = true
+                                debugLog(
+                                    "interstitial_failed",
+                                    "code=${error.code} max_retries_reached waiting_resume"
+                                )
+                            }
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 
     fun tryShowInterstitialIfReady(
@@ -434,6 +468,12 @@ object AdMobManager {
         onAdShown: (shownAtMs: Long) -> Unit,
         onAdDismissed: () -> Unit
     ): Boolean {
+        if (!mainThreadDispatcher.isOnMainThread()) {
+            runOnMainThread {
+                preloadInterstitialIfNeeded()
+            }
+            return false
+        }
         if (activity.isFinishing || activity.isDestroyed) return false
         val config = _effectiveAdConfig.value
         if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.interstitialEnabled) {
@@ -642,131 +682,149 @@ object AdMobManager {
         onAdShown: (shownAtMs: Long) -> Unit,
         onCompleted: (adDisplayed: Boolean) -> Unit
     ) {
-        var didShow = false
-        var finished = false
-        fun finishOnce(adDisplayed: Boolean) {
-            if (!finished) {
-                finished = true
-                onCompleted(adDisplayed)
-            }
-        }
-
-        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-            override fun onAdShowedFullScreenContent() {
-                didShow = true
-                isShowingFullScreenAd = true
-                refreshInterstitialLoadingOrShowing()
-                adImpressionsCount.incrementAndGet()
-                val shownAt = System.currentTimeMillis()
-                debugLog("interstitial_shown", "break=$reason")
-                onAdShown(shownAt)
-            }
-
-            override fun onAdDismissedFullScreenContent() {
-                isShowingFullScreenAd = false
-                refreshInterstitialLoadingOrShowing()
-                if (interstitialAd === ad) {
-                    interstitialAd = null
-                    interstitialLoadedAtMs = 0L
+        runOnMainThread {
+            var didShow = false
+            var finished = false
+            fun finishOnce(adDisplayed: Boolean) {
+                if (!finished) {
+                    finished = true
+                    onCompleted(adDisplayed)
                 }
-                debugLog("interstitial_dismissed", "break=$reason")
-                finishOnce(didShow)
-                preloadInterstitialIfNeeded()
             }
 
-            override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
-                isShowingFullScreenAd = false
-                refreshInterstitialLoadingOrShowing()
-                if (interstitialAd === ad) {
-                    interstitialAd = null
-                    interstitialLoadedAtMs = 0L
-                }
-                debugLog("interstitial_failed_to_show", "code=${adError.code} msg=${adError.message}")
-                finishOnce(false)
-                preloadInterstitialIfNeeded()
-            }
-        }
-        ad.show(activity)
-    }
-
-    private fun preloadRewardedIfNeeded() {
-        val ctx = appContext ?: return
-        val config = _effectiveAdConfig.value
-        if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.rewardedEnabled) {
-            return
-        }
-        if (rewardedLoading || rewardedWaitingResume) return
-
-        val existing = rewardedAd
-        if (existing != null) {
-            if (!AdPolicyEngine.isAdExpired(
-                    rewardedLoadedAtMs,
-                    System.currentTimeMillis(),
-                    AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
-                )
-            ) {
-                return
-            }
-            debugLog("rewarded_expired", "discarding_cached")
-            rewardedAd = null
-            rewardedLoadedAtMs = 0L
-        }
-
-        val unitId = BuildConfig.ADMOB_REWARDED_ID
-        if (unitId.isBlank()) return
-
-        rewardedRetryJob?.cancel()
-        rewardedLoading = true
-        adRequestsCount.incrementAndGet()
-        debugLog("rewarded_requested")
-
-        RewardedAd.load(
-            ctx,
-            unitId,
-            AdRequest.Builder().build(),
-            object : RewardedAdLoadCallback() {
-                override fun onAdLoaded(ad: RewardedAd) {
-                    rewardedLoading = false
-                    rewardedAd = ad
-                    rewardedLoadedAtMs = System.currentTimeMillis()
-                    rewardedFailedAttempts = 0
-                    rewardedWaitingResume = false
-                    adLoadSuccessCount.incrementAndGet()
-                    debugLog("rewarded_loaded")
+            ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdShowedFullScreenContent() {
+                    runOnMainThread {
+                        didShow = true
+                        isShowingFullScreenAd = true
+                        refreshInterstitialLoadingOrShowing()
+                        adImpressionsCount.incrementAndGet()
+                        val shownAt = System.currentTimeMillis()
+                        debugLog("interstitial_shown", "break=$reason")
+                        onAdShown(shownAt)
+                    }
                 }
 
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    rewardedLoading = false
-                    rewardedAd = null
-                    rewardedLoadedAtMs = 0L
-                    rewardedFailedAttempts++
-                    adLoadFailureCount.incrementAndGet()
-                    val delayMs = AdPolicyEngine.nextBackoffDelayMs(rewardedFailedAttempts)
-                    if (delayMs != null) {
-                        debugLog(
-                            "rewarded_failed",
-                            "code=${error.code} attempt=$rewardedFailedAttempts retryInMs=$delayMs"
-                        )
-                        rewardedRetryJob = mainScope.launch {
-                            delay(delayMs)
-                            preloadRewardedIfNeeded()
+                override fun onAdDismissedFullScreenContent() {
+                    runOnMainThread {
+                        isShowingFullScreenAd = false
+                        refreshInterstitialLoadingOrShowing()
+                        if (interstitialAd === ad) {
+                            interstitialAd = null
+                            interstitialLoadedAtMs = 0L
                         }
-                    } else {
-                        rewardedWaitingResume = true
-                        debugLog(
-                            "rewarded_failed",
-                            "code=${error.code} max_retries_reached waiting_resume"
-                        )
+                        debugLog("interstitial_dismissed", "break=$reason")
+                        finishOnce(didShow)
+                        preloadInterstitialIfNeeded()
+                    }
+                }
+
+                override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
+                    runOnMainThread {
+                        isShowingFullScreenAd = false
+                        refreshInterstitialLoadingOrShowing()
+                        if (interstitialAd === ad) {
+                            interstitialAd = null
+                            interstitialLoadedAtMs = 0L
+                        }
+                        debugLog("interstitial_failed_to_show", "code=${adError.code} msg=${adError.message}")
+                        finishOnce(false)
+                        preloadInterstitialIfNeeded()
                     }
                 }
             }
-        )
+            ad.show(activity)
+        }
+    }
+
+    private fun preloadRewardedIfNeeded() {
+        runOnMainThread {
+            val ctx = appContext ?: return@runOnMainThread
+            val config = _effectiveAdConfig.value
+            if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.rewardedEnabled) {
+                return@runOnMainThread
+            }
+            if (rewardedLoading || rewardedWaitingResume) return@runOnMainThread
+
+            val existing = rewardedAd
+            if (existing != null) {
+                if (!AdPolicyEngine.isAdExpired(
+                        rewardedLoadedAtMs,
+                        System.currentTimeMillis(),
+                        AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
+                    )
+                ) {
+                    return@runOnMainThread
+                }
+                debugLog("rewarded_expired", "discarding_cached")
+                rewardedAd = null
+                rewardedLoadedAtMs = 0L
+            }
+
+            val unitId = BuildConfig.ADMOB_REWARDED_ID
+            if (unitId.isBlank()) return@runOnMainThread
+
+            rewardedRetryJob?.cancel()
+            rewardedLoading = true
+            adRequestsCount.incrementAndGet()
+            debugLog("rewarded_requested")
+
+            RewardedAd.load(
+                ctx,
+                unitId,
+                AdRequest.Builder().build(),
+                object : RewardedAdLoadCallback() {
+                    override fun onAdLoaded(ad: RewardedAd) {
+                        runOnMainThread {
+                            rewardedLoading = false
+                            rewardedAd = ad
+                            rewardedLoadedAtMs = System.currentTimeMillis()
+                            rewardedFailedAttempts = 0
+                            rewardedWaitingResume = false
+                            adLoadSuccessCount.incrementAndGet()
+                            debugLog("rewarded_loaded")
+                        }
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        runOnMainThread {
+                            rewardedLoading = false
+                            rewardedAd = null
+                            rewardedLoadedAtMs = 0L
+                            rewardedFailedAttempts++
+                            adLoadFailureCount.incrementAndGet()
+                            val delayMs = AdPolicyEngine.nextBackoffDelayMs(rewardedFailedAttempts)
+                            if (delayMs != null) {
+                                debugLog(
+                                    "rewarded_failed",
+                                    "code=${error.code} attempt=$rewardedFailedAttempts retryInMs=$delayMs"
+                                )
+                                rewardedRetryJob = mainScope.launch {
+                                    delay(delayMs)
+                                    preloadRewardedIfNeeded()
+                                }
+                            } else {
+                                rewardedWaitingResume = true
+                                debugLog(
+                                    "rewarded_failed",
+                                    "code=${error.code} max_retries_reached waiting_resume"
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+        }
     }
 
     fun isRewardedAdReadyAndEligible(
         lastFullScreenAtMs: Long,
         fullScreenTimestampsMs: List<Long>
     ): Boolean {
+        if (!mainThreadDispatcher.isOnMainThread()) {
+            runOnMainThread { preloadRewardedIfNeeded() }
+            return false
+        }
         val config = _effectiveAdConfig.value
         if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.rewardedEnabled) {
             return false
@@ -807,157 +865,173 @@ object AdMobManager {
         onAdShown: (shownAtMs: Long) -> Unit,
         onCompletedOrFallback: () -> Unit
     ) {
-        val config = _effectiveAdConfig.value
-        val nowMs = System.currentTimeMillis()
-        if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.rewardedEnabled) {
-            debugLog("rewarded_skipped_open_direct", "disabled_or_unverified")
-            onCompletedOrFallback()
-            return
-        }
-        if (isShowingFullScreenAd || !AdPolicyEngine.canShowRewardedAd(
-                nowMs = nowMs,
-                lastFullScreenAtMs = lastFullScreenAtMs,
-                timestampsMs = fullScreenTimestampsMs,
-                minIntervalSeconds = config.minimumInterstitialInterval
-            )
-        ) {
-            debugLog("rewarded_skipped_open_direct", "interval_or_hourly_cap")
-            onCompletedOrFallback()
-            return
-        }
-        val ad = rewardedAd
-        if (ad == null || AdPolicyEngine.isAdExpired(
-                rewardedLoadedAtMs,
-                nowMs,
-                AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
-            )
-        ) {
-            if (ad != null) {
-                rewardedAd = null
-                rewardedLoadedAtMs = 0L
-            }
-            debugLog("rewarded_skipped_open_direct", "not_loaded_or_expired")
-            preloadRewardedIfNeeded()
-            onCompletedOrFallback()
-            return
-        }
-
-        var completedCalled = false
-        fun finishOnce() {
-            if (!completedCalled) {
-                completedCalled = true
+        runOnMainThread {
+            val config = _effectiveAdConfig.value
+            val nowMs = System.currentTimeMillis()
+            if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.rewardedEnabled) {
+                debugLog("rewarded_skipped_open_direct", "disabled_or_unverified")
                 onCompletedOrFallback()
+                return@runOnMainThread
             }
-        }
-
-        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
-            override fun onAdShowedFullScreenContent() {
-                isShowingFullScreenAd = true
-                refreshInterstitialLoadingOrShowing()
-                adImpressionsCount.incrementAndGet()
-                val shownAt = System.currentTimeMillis()
-                debugLog("rewarded_shown")
-                onAdShown(shownAt)
+            if (isShowingFullScreenAd || !AdPolicyEngine.canShowRewardedAd(
+                    nowMs = nowMs,
+                    lastFullScreenAtMs = lastFullScreenAtMs,
+                    timestampsMs = fullScreenTimestampsMs,
+                    minIntervalSeconds = config.minimumInterstitialInterval
+                )
+            ) {
+                debugLog("rewarded_skipped_open_direct", "interval_or_hourly_cap")
+                onCompletedOrFallback()
+                return@runOnMainThread
             }
-
-            override fun onAdDismissedFullScreenContent() {
-                isShowingFullScreenAd = false
-                refreshInterstitialLoadingOrShowing()
-                rewardedAd = null
-                rewardedLoadedAtMs = 0L
-                debugLog("rewarded_dismissed")
-                finishOnce()
+            val ad = rewardedAd
+            if (ad == null || AdPolicyEngine.isAdExpired(
+                    rewardedLoadedAtMs,
+                    nowMs,
+                    AdPolicyEngine.INTERSTITIAL_REWARDED_TTL_MS
+                )
+            ) {
+                if (ad != null) {
+                    rewardedAd = null
+                    rewardedLoadedAtMs = 0L
+                }
+                debugLog("rewarded_skipped_open_direct", "not_loaded_or_expired")
                 preloadRewardedIfNeeded()
+                onCompletedOrFallback()
+                return@runOnMainThread
             }
 
-            override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
-                isShowingFullScreenAd = false
-                refreshInterstitialLoadingOrShowing()
-                rewardedAd = null
-                rewardedLoadedAtMs = 0L
-                debugLog("rewarded_failed_to_show", "code=${adError.code} msg=${adError.message}")
-                finishOnce()
-                preloadRewardedIfNeeded()
+            var completedCalled = false
+            fun finishOnce() {
+                if (!completedCalled) {
+                    completedCalled = true
+                    onCompletedOrFallback()
+                }
             }
-        }
-        ad.show(activity) { rewardItem ->
-            rewardCallbacksCount.incrementAndGet()
-            debugLog("rewarded_earned", "type=${rewardItem.type} amount=${rewardItem.amount}")
+
+            ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdShowedFullScreenContent() {
+                    runOnMainThread {
+                        isShowingFullScreenAd = true
+                        refreshInterstitialLoadingOrShowing()
+                        adImpressionsCount.incrementAndGet()
+                        val shownAt = System.currentTimeMillis()
+                        debugLog("rewarded_shown")
+                        onAdShown(shownAt)
+                    }
+                }
+
+                override fun onAdDismissedFullScreenContent() {
+                    runOnMainThread {
+                        isShowingFullScreenAd = false
+                        refreshInterstitialLoadingOrShowing()
+                        rewardedAd = null
+                        rewardedLoadedAtMs = 0L
+                        debugLog("rewarded_dismissed")
+                        finishOnce()
+                        preloadRewardedIfNeeded()
+                    }
+                }
+
+                override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
+                    runOnMainThread {
+                        isShowingFullScreenAd = false
+                        refreshInterstitialLoadingOrShowing()
+                        rewardedAd = null
+                        rewardedLoadedAtMs = 0L
+                        debugLog("rewarded_failed_to_show", "code=${adError.code} msg=${adError.message}")
+                        finishOnce()
+                        preloadRewardedIfNeeded()
+                    }
+                }
+            }
+            ad.show(activity) { rewardItem ->
+                runOnMainThread {
+                    rewardCallbacksCount.incrementAndGet()
+                    debugLog("rewarded_earned", "type=${rewardItem.type} amount=${rewardItem.amount}")
+                }
+            }
         }
     }
 
     private fun preloadAppOpenIfNeeded() {
-        val ctx = appContext ?: return
-        val config = _effectiveAdConfig.value
-        if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.interstitialEnabled) {
-            return
-        }
-        if (appOpenLoading || appOpenWaitingResume) return
-
-        val existing = appOpenAd
-        if (existing != null) {
-            if (!AdPolicyEngine.isAdExpired(
-                    appOpenLoadedAtMs,
-                    System.currentTimeMillis(),
-                    AdPolicyEngine.APP_OPEN_TTL_MS
-                )
-            ) {
-                return
+        runOnMainThread {
+            val ctx = appContext ?: return@runOnMainThread
+            val config = _effectiveAdConfig.value
+            if (!_isSdkReady.value || !_consentGranted.value || !config.adsEnabled || !config.interstitialEnabled) {
+                return@runOnMainThread
             }
-            debugLog("app_open_expired", "discarding_cached")
-            appOpenAd = null
-            appOpenLoadedAtMs = 0L
-        }
+            if (appOpenLoading || appOpenWaitingResume) return@runOnMainThread
 
-        val unitId = BuildConfig.ADMOB_APP_OPEN_ID
-        if (unitId.isBlank()) return
-
-        appOpenRetryJob?.cancel()
-        appOpenLoading = true
-        adRequestsCount.incrementAndGet()
-        debugLog("app_open_requested")
-
-        AppOpenAd.load(
-            ctx,
-            unitId,
-            AdRequest.Builder().build(),
-            object : AppOpenAd.AppOpenAdLoadCallback() {
-                override fun onAdLoaded(ad: AppOpenAd) {
-                    appOpenLoading = false
-                    appOpenAd = ad
-                    appOpenLoadedAtMs = System.currentTimeMillis()
-                    appOpenFailedAttempts = 0
-                    appOpenWaitingResume = false
-                    adLoadSuccessCount.incrementAndGet()
-                    debugLog("app_open_loaded")
+            val existing = appOpenAd
+            if (existing != null) {
+                if (!AdPolicyEngine.isAdExpired(
+                        appOpenLoadedAtMs,
+                        System.currentTimeMillis(),
+                        AdPolicyEngine.APP_OPEN_TTL_MS
+                    )
+                ) {
+                    return@runOnMainThread
                 }
+                debugLog("app_open_expired", "discarding_cached")
+                appOpenAd = null
+                appOpenLoadedAtMs = 0L
+            }
 
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    appOpenLoading = false
-                    appOpenAd = null
-                    appOpenLoadedAtMs = 0L
-                    appOpenFailedAttempts++
-                    adLoadFailureCount.incrementAndGet()
-                    val delayMs = AdPolicyEngine.nextBackoffDelayMs(appOpenFailedAttempts)
-                    if (delayMs != null) {
-                        debugLog(
-                            "app_open_failed",
-                            "code=${error.code} attempt=$appOpenFailedAttempts retryInMs=$delayMs"
-                        )
-                        appOpenRetryJob = mainScope.launch {
-                            delay(delayMs)
-                            preloadAppOpenIfNeeded()
+            val unitId = BuildConfig.ADMOB_APP_OPEN_ID
+            if (unitId.isBlank()) return@runOnMainThread
+
+            appOpenRetryJob?.cancel()
+            appOpenLoading = true
+            adRequestsCount.incrementAndGet()
+            debugLog("app_open_requested")
+
+            AppOpenAd.load(
+                ctx,
+                unitId,
+                AdRequest.Builder().build(),
+                object : AppOpenAd.AppOpenAdLoadCallback() {
+                    override fun onAdLoaded(ad: AppOpenAd) {
+                        runOnMainThread {
+                            appOpenLoading = false
+                            appOpenAd = ad
+                            appOpenLoadedAtMs = System.currentTimeMillis()
+                            appOpenFailedAttempts = 0
+                            appOpenWaitingResume = false
+                            adLoadSuccessCount.incrementAndGet()
+                            debugLog("app_open_loaded")
                         }
-                    } else {
-                        appOpenWaitingResume = true
-                        debugLog(
-                            "app_open_failed",
-                            "code=${error.code} max_retries_reached waiting_resume"
-                        )
+                    }
+
+                    override fun onAdFailedToLoad(error: LoadAdError) {
+                        runOnMainThread {
+                            appOpenLoading = false
+                            appOpenAd = null
+                            appOpenLoadedAtMs = 0L
+                            appOpenFailedAttempts++
+                            adLoadFailureCount.incrementAndGet()
+                            val delayMs = AdPolicyEngine.nextBackoffDelayMs(appOpenFailedAttempts)
+                            if (delayMs != null) {
+                                debugLog(
+                                    "app_open_failed",
+                                    "code=${error.code} attempt=$appOpenFailedAttempts retryInMs=$delayMs"
+                                )
+                                appOpenRetryJob = mainScope.launch {
+                                    delay(delayMs)
+                                    preloadAppOpenIfNeeded()
+                                }
+                            } else {
+                                appOpenWaitingResume = true
+                                debugLog(
+                                    "app_open_failed",
+                                    "code=${error.code} max_retries_reached waiting_resume"
+                                )
+                            }
+                        }
                     }
                 }
-            }
-        )
+            )
+        }
     }
 
     private fun handleReturnFromBackground(activity: Activity) {
@@ -1023,32 +1097,38 @@ object AdMobManager {
 
             ad.fullScreenContentCallback = object : FullScreenContentCallback() {
                 override fun onAdShowedFullScreenContent() {
-                    isShowingFullScreenAd = true
-                    refreshInterstitialLoadingOrShowing()
-                    adImpressionsCount.incrementAndGet()
-                    val shownAt = System.currentTimeMillis()
-                    debugLog("app_open_shown")
-                    mainScope.launch {
-                        bridge.onAppOpenAdDisplayed(shownAt)
+                    runOnMainThread {
+                        isShowingFullScreenAd = true
+                        refreshInterstitialLoadingOrShowing()
+                        adImpressionsCount.incrementAndGet()
+                        val shownAt = System.currentTimeMillis()
+                        debugLog("app_open_shown")
+                        mainScope.launch {
+                            bridge.onAppOpenAdDisplayed(shownAt)
+                        }
                     }
                 }
 
                 override fun onAdDismissedFullScreenContent() {
-                    isShowingFullScreenAd = false
-                    refreshInterstitialLoadingOrShowing()
-                    appOpenAd = null
-                    appOpenLoadedAtMs = 0L
-                    debugLog("app_open_dismissed")
-                    preloadAppOpenIfNeeded()
+                    runOnMainThread {
+                        isShowingFullScreenAd = false
+                        refreshInterstitialLoadingOrShowing()
+                        appOpenAd = null
+                        appOpenLoadedAtMs = 0L
+                        debugLog("app_open_dismissed")
+                        preloadAppOpenIfNeeded()
+                    }
                 }
 
                 override fun onAdFailedToShowFullScreenContent(adError: com.google.android.gms.ads.AdError) {
-                    isShowingFullScreenAd = false
-                    refreshInterstitialLoadingOrShowing()
-                    appOpenAd = null
-                    appOpenLoadedAtMs = 0L
-                    debugLog("app_open_failed_to_show", "code=${adError.code} msg=${adError.message}")
-                    preloadAppOpenIfNeeded()
+                    runOnMainThread {
+                        isShowingFullScreenAd = false
+                        refreshInterstitialLoadingOrShowing()
+                        appOpenAd = null
+                        appOpenLoadedAtMs = 0L
+                        debugLog("app_open_failed_to_show", "code=${adError.code} msg=${adError.message}")
+                        preloadAppOpenIfNeeded()
+                    }
                 }
             }
             ad.show(activity)
@@ -1056,41 +1136,49 @@ object AdMobManager {
     }
 
     private fun clearAndCancelAllPreloads(reason: String) {
-        debugLog("clearing_all_ad_preloads", "reason=$reason")
-        clearInterstitialPreload()
-        clearRewardedPreload()
-        clearAppOpenPreload()
+        runOnMainThread {
+            debugLog("clearing_all_ad_preloads", "reason=$reason")
+            clearInterstitialPreload()
+            clearRewardedPreload()
+            clearAppOpenPreload()
+        }
     }
 
     private fun clearInterstitialPreload() {
-        interstitialRetryJob?.cancel()
-        interstitialRetryJob = null
-        val waiter = pendingInterstitialWaiter
-        pendingInterstitialWaiter = null
-        refreshInterstitialLoadingOrShowing()
-        waiter?.invoke(null)
-        interstitialAd = null
-        interstitialLoadedAtMs = 0L
-        interstitialFailedAttempts = 0
-        interstitialWaitingResume = false
+        runOnMainThread {
+            interstitialRetryJob?.cancel()
+            interstitialRetryJob = null
+            val waiter = pendingInterstitialWaiter
+            pendingInterstitialWaiter = null
+            refreshInterstitialLoadingOrShowing()
+            waiter?.invoke(null)
+            interstitialAd = null
+            interstitialLoadedAtMs = 0L
+            interstitialFailedAttempts = 0
+            interstitialWaitingResume = false
+        }
     }
 
     private fun clearRewardedPreload() {
-        rewardedRetryJob?.cancel()
-        rewardedRetryJob = null
-        rewardedAd = null
-        rewardedLoadedAtMs = 0L
-        rewardedFailedAttempts = 0
-        rewardedWaitingResume = false
+        runOnMainThread {
+            rewardedRetryJob?.cancel()
+            rewardedRetryJob = null
+            rewardedAd = null
+            rewardedLoadedAtMs = 0L
+            rewardedFailedAttempts = 0
+            rewardedWaitingResume = false
+        }
     }
 
     private fun clearAppOpenPreload() {
-        appOpenRetryJob?.cancel()
-        appOpenRetryJob = null
-        appOpenAd = null
-        appOpenLoadedAtMs = 0L
-        appOpenFailedAttempts = 0
-        appOpenWaitingResume = false
+        runOnMainThread {
+            appOpenRetryJob?.cancel()
+            appOpenRetryJob = null
+            appOpenAd = null
+            appOpenLoadedAtMs = 0L
+            appOpenFailedAttempts = 0
+            appOpenWaitingResume = false
+        }
     }
 
     fun getTelemetryStats(): Map<String, Int> = mapOf(

@@ -814,16 +814,20 @@ class BrowserViewModel(
     private fun startRemoteSyncObservers() {
         viewModelScope.launch(Dispatchers.IO) {
             remoteConfigRepository.observePublicConfigState().collect { state ->
-                applyRemoteConfigState(
-                    isRemoteVerified = state.isRemoteVerified,
-                    config = state.config
-                )
+                withContext(Dispatchers.Main) {
+                    applyRemoteConfigState(
+                        isRemoteVerified = state.isRemoteVerified,
+                        config = state.config
+                    )
+                }
             }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
             remoteShortcutRepository.observeActiveShortcuts().collect { activeShortcuts ->
-                _remoteShortcuts.value = activeShortcuts
+                withContext(Dispatchers.Main) {
+                    _remoteShortcuts.value = activeShortcuts
+                }
             }
         }
     }
@@ -1012,19 +1016,23 @@ class BrowserViewModel(
 
     private suspend fun loadRemoteAppConfigInternal() {
         if (!firebaseProvider.availability.isConfigured) {
-            _isRemoteConfigVerified.value = false
-            AdMobManager.syncRemoteConfig(
-                context = getApplication<Application>().applicationContext,
-                isRemoteVerified = false,
-                config = RemoteAppConfig()
-            )
+            withContext(Dispatchers.Main) {
+                _isRemoteConfigVerified.value = false
+                AdMobManager.syncRemoteConfig(
+                    context = getApplication<Application>().applicationContext,
+                    isRemoteVerified = false,
+                    config = RemoteAppConfig()
+                )
+            }
             return
         }
         val state = remoteConfigRepository.fetchPublicConfigState()
-        applyRemoteConfigState(
-            isRemoteVerified = state.isRemoteVerified,
-            config = state.config
-        )
+        withContext(Dispatchers.Main) {
+            applyRemoteConfigState(
+                isRemoteVerified = state.isRemoteVerified,
+                config = state.config
+            )
+        }
     }
 
     private fun applyRemoteConfigState(
